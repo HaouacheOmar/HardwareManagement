@@ -1,0 +1,41 @@
+from django.urls import path
+from .views import (
+    ConsommableChangeStatutAPIView,
+    ConsommableDetailAPIView,
+    ConsommableListCreateAPIView,
+    InvestissementChangeStatutAPIView,
+    InvestissementDetailAPIView,
+    InvestissementListCreateAPIView,
+    TypeConsommableDetailAPIView,
+    TypeConsommableListCreateAPIView,
+    TypeInvestissementCompatibiliteAPIView,
+    TypeInvestissementDetailAPIView,
+    TypeInvestissementListCreateAPIView,
+)
+
+app_name = "catalog"
+
+urlpatterns = [
+    # Investment Types & Compatibility Matrix
+    path("types-investissement/", TypeInvestissementListCreateAPIView.as_view(), name="type-inv-list-create"),
+    path("types-investissement/<int:pk>/", TypeInvestissementDetailAPIView.as_view(), name="type-inv-detail"),
+    path(
+        "types-investissement/<int:pk>/compatibilites/",
+        TypeInvestissementCompatibiliteAPIView.as_view(),
+        name="type-inv-compatibilites",
+    ),
+
+    # Physical Investments (Serialized Hardware)
+    path("investissements/", InvestissementListCreateAPIView.as_view(), name="investissement-list-create"),
+    path("investissements/<int:pk>/", InvestissementDetailAPIView.as_view(), name="investissement-detail"),
+    path("investissements/<int:pk>/statut/", InvestissementChangeStatutAPIView.as_view(), name="investissement-statut"),
+
+    # Consumable Types
+    path("types-consommable/", TypeConsommableListCreateAPIView.as_view(), name="type-cons-list-create"),
+    path("types-consommable/<int:pk>/", TypeConsommableDetailAPIView.as_view(), name="type-cons-detail"),
+
+    # Physical Consumables (Unit-Tracked Items)
+    path("consommables/", ConsommableListCreateAPIView.as_view(), name="consommable-list-create"),
+    path("consommables/<int:pk>/", ConsommableDetailAPIView.as_view(), name="consommable-detail"),
+    path("consommables/<int:pk>/statut/", ConsommableChangeStatutAPIView.as_view(), name="consommable-statut"),
+]

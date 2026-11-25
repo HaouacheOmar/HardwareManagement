@@ -1,0 +1,29 @@
+from django.urls import path
+from .views import (
+    DiagnostiquerRetourAPIView,
+    InstallationConsommableDetailAPIView,
+    InstallationConsommableListCreateAPIView,
+    ReleveCompteurDetailAPIView,
+    ReleveCompteurListCreateAPIView,
+    RetirerConsommableAPIView,
+    RetourConsommableDetailAPIView,
+    RetourConsommableListCreateAPIView,
+)
+
+app_name = "tracking"
+
+urlpatterns = [
+    # Consumable Installation & Removal on Equipment
+    path("installations/", InstallationConsommableListCreateAPIView.as_view(), name="installation-list-create"),
+    path("installations/<int:pk>/", InstallationConsommableDetailAPIView.as_view(), name="installation-detail"),
+    path("installations/<int:pk>/retirer/", RetirerConsommableAPIView.as_view(), name="installation-retirer"),
+
+    # Periodic Equipment Meter Readings
+    path("releves-compteur/", ReleveCompteurListCreateAPIView.as_view(), name="releve-compteur-list-create"),
+    path("releves-compteur/<int:pk>/", ReleveCompteurDetailAPIView.as_view(), name="releve-compteur-detail"),
+
+    # Consumable Returns & IT Diagnostic Audit
+    path("retours/", RetourConsommableListCreateAPIView.as_view(), name="retour-list-create"),
+    path("retours/<int:pk>/", RetourConsommableDetailAPIView.as_view(), name="retour-detail"),
+    path("retours/<int:pk>/diagnostiquer/", DiagnostiquerRetourAPIView.as_view(), name="retour-diagnostiquer"),
+]
