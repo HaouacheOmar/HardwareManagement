@@ -12,10 +12,10 @@ urlpatterns = [
     path("api/docs/", SpectacularSwaggerView.as_view(url_name="schema"), name="swagger-ui"),
 
     # Modular Domain APIs (v1)
-    path("api/v1/", include("apps.organization.api.urls")),
-    path("api/v1/catalog/", include("apps.catalog.api.urls")),
-    path("api/v1/inventory/", include("apps.inventory.api.urls")),
-    path("api/v1/tracking/", include("apps.tracking.api.urls")),
+    path("api/v1/", include("apps.organization.urls")),
+    path("api/v1/catalog/", include("apps.catalog.urls")),
+    path("api/v1/inventory/", include("apps.inventory.urls")),
+    path("api/v1/tracking/", include("apps.tracking.urls")),
 ]
 
 if settings.DEBUG:
