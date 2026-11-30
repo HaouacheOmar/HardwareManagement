@@ -1,6 +1,8 @@
 import os
+
 from django.core.exceptions import ImproperlyConfigured
-from .base import * 
+
+from .base import *  # noqa: F401, F403
 
 DEBUG = False
 
@@ -93,7 +95,7 @@ LOGGING = {
 #         "NAME": os.getenv("MSSQL_DB", "gestion_parc_it"),
 #         "USER": os.getenv("MSSQL_USER", "sa"),
 #         "PASSWORD": os.getenv("MSSQL_PASSWORD", "StrongPassword!2026"),
-#         "HOST": os.getenv("MSSQL_HOST", "localhost"),       
+#         "HOST": os.getenv("MSSQL_HOST", "localhost"),
 #         "PORT": os.getenv("MSSQL_PORT", "1433"),
 #         "OPTIONS": {
 #             "driver": os.getenv("MSSQL_DRIVER", "ODBC Driver 18 for SQL Server"),

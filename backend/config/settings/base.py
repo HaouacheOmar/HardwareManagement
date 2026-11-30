@@ -1,6 +1,7 @@
 import os
 from datetime import timedelta
 from pathlib import Path
+
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -80,6 +81,29 @@ ASGI_APPLICATION = "config.asgi.application"
 
 AUTH_USER_MODEL = "organization.Employe"
 
+DATABASES = {
+    "default": {
+        "ENGINE": "mssql",
+        "NAME": os.getenv("MSSQL_DB", "gestion_parc_it"),
+        "USER": os.getenv("MSSQL_USER", "sa"),
+        "PASSWORD": os.getenv("MSSQL_PASSWORD", ""),
+        "HOST": os.getenv("MSSQL_HOST", "localhost"),
+        "PORT": os.getenv("MSSQL_PORT", "1433"),
+        "CONN_MAX_AGE": int(os.getenv("DB_CONN_MAX_AGE", "0")),
+        "OPTIONS": {
+            "driver": os.getenv("MSSQL_DRIVER", "ODBC Driver 18 for SQL Server"),
+            "extra_params": os.getenv(
+                "MSSQL_EXTRA_PARAMS",
+                "TrustServerCertificate=yes;Encrypt=yes;",
+            ),
+        },
+    }
+}
+
+USE_TZ = True
+LANGUAGE_CODE = "fr-fr"
+TIME_ZONE = "Europe/Paris"
+
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
     {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator", "OPTIONS": {"min_length": 8}},
@@ -91,6 +115,12 @@ AUTH_PASSWORD_VALIDATORS = [
 
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+STATIC_URL = "/static/"
+STATIC_ROOT = BASE_DIR / "staticfiles"
+
+MEDIA_URL = "/media/"
+MEDIA_ROOT = BASE_DIR / "media"
 
 REST_FRAMEWORK = {
     "DEFAULT_PAGINATION_CLASS": "apps.core.pagination.StandardResultsSetPagination",
@@ -110,6 +140,7 @@ SIMPLE_JWT = {
     "REFRESH_TOKEN_LIFETIME": timedelta(days=7),
     "ROTATE_REFRESH_TOKENS": True,
     "BLACKLIST_AFTER_ROTATION": True,
+    "CHECK_REVOKE_TOKEN": True,
 }
 
 # Cookies HttpOnly porteurs des JWT (voir apps/core/cookies.py).
