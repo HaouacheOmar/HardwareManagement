@@ -27,9 +27,6 @@ def _clean_code(code: str) -> str:
     return code.strip().upper()
 
 
-# ---------------------------------------------------------------------------
-# Départements
-# ---------------------------------------------------------------------------
 
 
 def _ensure_unique_departement(
@@ -135,9 +132,6 @@ def modifier_departement(
     return departement
 
 
-# ---------------------------------------------------------------------------
-# Employés
-# ---------------------------------------------------------------------------
 
 
 def _ensure_unique_email(email: str, *, exclude_pk: int | None = None) -> None:

@@ -31,9 +31,6 @@ from .serializers import (
     ToggleActiveSerializer,
 )
 
-# ---------------------------------------------------------------------------
-# Authentification
-# ---------------------------------------------------------------------------
 
 
 class LoginAPIView(APIView):
@@ -169,9 +166,6 @@ class ChangePasswordAPIView(APIView):
         return Response({"detail": "Mot de passe modifié."}, status=status.HTTP_200_OK)
 
 
-# ---------------------------------------------------------------------------
-# Départements
-# ---------------------------------------------------------------------------
 
 
 class DepartementListCreateAPIView(PaginatedResponseMixin, APIView):
@@ -255,10 +249,6 @@ class DepartementDetailAPIView(APIView):
         )
         return Response(DepartementSerializer(departement).data)
 
-
-# ---------------------------------------------------------------------------
-# Employés (réservé à l'ADMIN_IT)
-# ---------------------------------------------------------------------------
 
 
 class EmployeListCreateAPIView(PaginatedResponseMixin, APIView):
