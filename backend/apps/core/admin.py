@@ -1,3 +1,1 @@
-from django.contrib import admin
-
-# Register your models here.
+"""`apps.core` ne définit aucun modèle concret : rien à enregistrer ici."""

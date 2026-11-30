@@ -1,14 +1,26 @@
-from rest_framework.permissions import BasePermission, SAFE_METHODS
+"""Permissions DRF génériques, indépendantes des rôles métier.
+
+Les permissions liées aux rôles (ADMIN_IT, GESTIONNAIRE_STOCK) appartiennent
+à `apps.organization.permissions` : `core` ne connaît pas le modèle Employe.
+"""
+
+from rest_framework.permissions import SAFE_METHODS, BasePermission
 
 
 class IsActiveUser(BasePermission):
+    """Refuse tout compte désactivé, même porteur d'un JWT encore valide."""
 
-    def has_permission(self, request, view):
+    message = "Ce compte employé est désactivé."
+
+    def has_permission(self, request, view) -> bool:
         user = request.user
-        return bool(user and user.is_authenticated and user.is_active)
+        return bool(user and user.is_authenticated and getattr(user, "est_actif", False))
 
 
 class ReadOnly(BasePermission):
+    """Autorise uniquement les méthodes sûres (GET, HEAD, OPTIONS)."""
 
-    def has_permission(self, request, view):
+    message = "Cette ressource est en lecture seule."
+
+    def has_permission(self, request, view) -> bool:
         return request.method in SAFE_METHODS

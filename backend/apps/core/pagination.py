@@ -1,17 +1,44 @@
-from rest_framework.pagination import PageNumberPagination
-from rest_framework.response import Response as res
+"""Pagination REST commune à toutes les listes de l'API."""
 
-class CustomPagination(PageNumberPagination):
-    page_size = 10
-    page_size_query_param = 'page_size'
+from __future__ import annotations
+
+from typing import Any
+
+from rest_framework.pagination import PageNumberPagination
+from rest_framework.response import Response
+
+
+class StandardResultsSetPagination(PageNumberPagination):
+    """Enveloppe uniforme : count, page, page_size, next, previous, results."""
+
+    page_size = 20
+    page_size_query_param = "page_size"
     max_page_size = 100
 
-    def get_painated_response(self,data) : 
-        return res (
+    def get_paginated_response(self, data: list[Any]) -> Response:
+        return Response(
             {
-                'page' : self.page.number,
-                'page_size' : self.page.paginator.per_page,
-                'count' : self.page.paginator.count,
-                'result' : data,
+                "count": self.page.paginator.count,
+                "page": self.page.number,
+                "page_size": self.get_page_size(self.request),
+                "num_pages": self.page.paginator.num_pages,
+                "next": self.get_next_link(),
+                "previous": self.get_previous_link(),
+                "results": data,
             }
         )
+
+    def get_paginated_response_schema(self, schema: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "required": ["count", "results"],
+            "properties": {
+                "count": {"type": "integer", "example": 123},
+                "page": {"type": "integer", "example": 1},
+                "page_size": {"type": "integer", "example": 20},
+                "num_pages": {"type": "integer", "example": 7},
+                "next": {"type": "string", "nullable": True},
+                "previous": {"type": "string", "nullable": True},
+                "results": schema,
+            },
+        }

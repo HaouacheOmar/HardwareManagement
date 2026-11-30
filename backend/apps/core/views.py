@@ -1,3 +1,5 @@
-from django.shortcuts import render
+"""`apps.core` n'expose aucun endpoint métier.
 
-# Create your views here.
+Les contrôleurs REST appartiennent aux applications de domaine
+(`organization`, `catalog`, `inventory`, `tracking`).
+"""

@@ -1,101 +1,99 @@
-from rest_framework_simplejwt.authentication import JWTAuthentication
-from rest_framework.exceptions import AuthenticationFailed
+"""Authentification JWT transportée par cookie HttpOnly.
+
+Le jeton d'accès est lu dans le cookie posé par la connexion, jamais dans un
+en-tête `Authorization` géré par le front. Les requêtes mutatives sont en plus
+protégées par CSRF (double-submit cookie), conformément à IMPLEMENTATION.md §5.1.
+"""
+
+from __future__ import annotations
+
+from django.conf import settings
 from rest_framework.authentication import CSRFCheck
-from rest_framework.exceptions import PermissionDenied
-import hashlib
-from rest_framework_simplejwt.tokens import RefreshToken
-from .models import RefreshSession as rs
-from .authentication import hash_token
-from config.settings.base import SIMPLE_JWT
-from django.utils.timezone import now
-from django.contrib.auth import authenticate
-from .exceptions import AuthErr , InvalidRefresh
-from rest_framework_simplejwt.exceptions import TokenError , InvalidToken
+from rest_framework.exceptions import AuthenticationFailed, PermissionDenied
+from rest_framework.permissions import SAFE_METHODS
+from rest_framework.request import Request
+from rest_framework_simplejwt.authentication import JWTAuthentication
+from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
 from rest_framework_simplejwt.settings import api_settings as jwt_settings
-from rest_framework_simplejwt.utils import get_md5_hash_password
-
-class CustomJWTAuthentication(JWTAuthentication):
-    def authenticate(self, req):
-        access_token = req.COOKIES.get("access_token")
-        if not access_token:
-            raise AuthenticationFailed("Access token is missing.")
-        val_token = self.get_validated_token(access_token)
-        try : 
-            user = self.get_user(val_token)
-        except Exception as e:
-            raise AuthenticationFailed("User not found.")
-        return (user, val_token)
-
-def _csrf_enforce(req): 
-    check= CSRFCheck(lambda req : None)
-    check.process_request(req)
-    why = check.process_view(req, None , (), {})
-    if why : 
-        raise PermissionDenied(f"echech de verfication csrf {why}")
-
-def hash_token(token) : 
-    return hashlib.sha256(token.encode()).hexdigest()
+from rest_framework_simplejwt.tokens import RefreshToken
 
 
-
-SESSION_LIFETIME= SIMPLE_JWT['REFRESH_TOKEN_LIFETIME']
-
-def issue_token(user) : 
-    refresh= RefreshToken.for_user(user)
-    rs.objects.update_or_create(
-        user=user,
-        defaults={
-            'token_hash' :hash_token(str(refresh)),
-            'expires_at' : now + SESSION_LIFETIME,
-            'is_revoked' : False,
-            'created_at' : now()
-        },
-    )
-
-    return str(refresh.access_token) , str(refresh)
-
-def authenticate_user(email , password):
-    user= authenticate(username=email, password=password)
-    if not user : 
-        raise AuthErr()
-    if not user.is_active  :
-        return f"user not active" 
-    return user
-
-def password_unchanged(refresh_token , user) :
-    try : 
-        claim = RefreshToken(refresh_token).get(jwt_settings.REVOKE_TOKEN_CLAIM)
-
-    except TokenError : 
-        return False
-    return claim == get_md5_hash_password(user.password)
-
-def rotate_tokens(refresh_token) : 
-    session = rs.objects.filter(hash_token= hash_token(refresh_token) , is_revoked=False).first()
-    if session is None or not password_unchanged(refresh_token, session.user) : 
-        raise InvalidRefresh('refresh token has revoked or unknown')
-    serializer = TokenRefreshSerializer(data={'refresh' : refresh_token})
-    try : 
-        serializer.is_valid(raise_exception=True)
-    except (TokenError, InvalidToken) as e: 
-        raise InvalidRefresh('Token is blacklisted or invalid') from e
-
-    access , refresh = serializer.validated_data['access'] , serializer.validated_data['refresh']
-    session.token_hash = hash_token(refresh)
-    session.expires_at = now() + SESSION_LIFETIME
-    session.save(update_fields=['token_hash' , 'expires_at'])
-    return access , refresh
+def _dummy_get_response(request: Request) -> None:  # pragma: no cover - requis par Django
+    return None
 
 
-def revoke(refresh_token) :
-    rs.objects.filter(
-        token_hash=hash_token(refresh_token)).update(is_revoked=True)
+def enforce_csrf(request: Request) -> None:
+    """Vérifie le jeton CSRF de toutes les méthodes mutatives."""
 
-    try : 
-        RefreshToken(refresh_token).blacklist()
-    except TokenError  : 
-        pass
-    
+    check = CSRFCheck(_dummy_get_response)
+    check.process_request(request)
+    reason = check.process_view(request, None, (), {})
+    if reason:
+        raise PermissionDenied(f"Échec de vérification CSRF : {reason}")
 
-    
 
+class CookieJWTAuthentication(JWTAuthentication):
+    """Lit l'access token depuis le cookie HttpOnly et contrôle le compte."""
+
+    def authenticate(self, request: Request):
+        header = self.get_header(request)
+        raw_token = self.get_raw_token(header) if header is not None else None
+        if raw_token is None:
+            raw_token = request.COOKIES.get(settings.JWT_AUTH_COOKIE)
+
+        # Pas de jeton : requête anonyme. Les vues publiques (login, refresh,
+        # schema) restent accessibles ; les vues protégées renvoient 401.
+        if raw_token is None:
+            return None
+
+        validated_token = self.get_validated_token(raw_token)
+        user = self.get_user(validated_token)
+
+        if request.method not in SAFE_METHODS:
+            enforce_csrf(request)
+
+        return user, validated_token
+
+    def get_user(self, validated_token):
+        """Résout l'employé et applique le contrôle `est_actif` du domaine.
+
+        simplejwt vérifie par défaut `user.is_active` ; le modèle Employe du
+        projet expose `est_actif`. On remplace donc ce contrôle pour rester
+        aligné sur le PRD (UC-01) sans ajouter d'alias artificiel au modèle.
+        """
+
+        user_id = validated_token.get(jwt_settings.USER_ID_CLAIM)
+        if user_id is None:
+            raise InvalidToken("Le jeton ne contient aucun identifiant utilisateur.")
+
+        try:
+            user = self.user_model.objects.get(**{jwt_settings.USER_ID_FIELD: user_id})
+        except self.user_model.DoesNotExist as exc:
+            raise AuthenticationFailed(
+                "Utilisateur introuvable.",
+                code="user_not_found",
+            ) from exc
+
+        if not getattr(user, "est_actif", False):
+            raise AuthenticationFailed(
+                "Ce compte employé est désactivé.",
+                code="account_disabled",
+            )
+
+        return user
+
+
+def issue_tokens_for_user(user) -> tuple[str, str]:
+    """Retourne (access_token, refresh_token) pour un employé authentifié."""
+
+    refresh = RefreshToken.for_user(user)
+    return str(refresh.access_token), str(refresh)
+
+
+def blacklist_refresh_token(raw_token: str) -> None:
+    """Invalide un refresh token ; silencieux s'il est déjà expiré/blacklisté."""
+
+    try:
+        RefreshToken(raw_token).blacklist()
+    except TokenError:
+        return

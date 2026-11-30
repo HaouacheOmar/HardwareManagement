@@ -93,11 +93,11 @@ AUTH_PASSWORD_VALIDATORS = [
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 REST_FRAMEWORK = {
-    "DEFAULT_PAGINATION_CLASS": "apps.core.pagination.CustomPagination",
+    "DEFAULT_PAGINATION_CLASS": "apps.core.pagination.StandardResultsSetPagination",
     "PAGE_SIZE": 20,
     "EXCEPTION_HANDLER": "apps.core.exceptions.custom_exception_handler",
     "DEFAULT_AUTHENTICATION_CLASSES": [
-        "rest_framework_simplejwt.authentication.JWTAuthentication",
+        "apps.core.authentication.CookieJWTAuthentication",
     ],
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
@@ -111,6 +111,12 @@ SIMPLE_JWT = {
     "ROTATE_REFRESH_TOKENS": True,
     "BLACKLIST_AFTER_ROTATION": True,
 }
+
+# Cookies HttpOnly porteurs des JWT (voir apps/core/cookies.py).
+JWT_AUTH_COOKIE = "parc_access_token"
+JWT_REFRESH_COOKIE = "parc_refresh_token"
+# Doit rester un préfixe des routes `auth/` montées dans config/urls.py.
+JWT_REFRESH_COOKIE_PATH = "/api/v1/auth/"
 
 SPECTACULAR_SETTINGS = {
     "TITLE": "API Gestion du Parc Informatique & Consommables",
