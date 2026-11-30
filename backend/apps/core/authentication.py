@@ -16,6 +16,7 @@ from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
 from rest_framework_simplejwt.settings import api_settings as jwt_settings
 from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.utils import get_md5_hash_password
 
 
 def _dummy_get_response(request: Request) -> None:  # pragma: no cover - requis par Django
@@ -78,6 +79,14 @@ class CookieJWTAuthentication(JWTAuthentication):
             raise AuthenticationFailed(
                 "Ce compte employé est désactivé.",
                 code="account_disabled",
+            )
+
+        if jwt_settings.CHECK_REVOKE_TOKEN and validated_token.get(
+            jwt_settings.REVOKE_TOKEN_CLAIM
+        ) != get_md5_hash_password(user.password):
+            raise AuthenticationFailed(
+                "Le mot de passe a changé, reconnectez-vous.",
+                code="password_changed",
             )
 
         return user

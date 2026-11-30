@@ -1,0 +1,129 @@
+"""Validation et sérialisation de l'organisation et de l'authentification."""
+
+from __future__ import annotations
+
+from rest_framework import serializers
+
+from apps.core.exceptions import AuthentificationError
+
+from .models import Departement, Employe
+
+
+class MessageSerializer(serializers.Serializer):
+    """Réponse neutre `{detail: ...}` utilisée par les actions métier."""
+
+    detail = serializers.CharField()
+
+
+class DepartementSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Departement
+        fields = ("id", "nom_departement", "code_departement", "est_service_it")
+        read_only_fields = ("id",)
+
+    def validate_code_departement(self, value: str) -> str:
+        return value.strip().upper()
+
+
+class EmployeProfileSerializer(serializers.ModelSerializer):
+    departement = DepartementSerializer(read_only=True)
+    nom_complet = serializers.CharField(read_only=True)
+
+    class Meta:
+        model = Employe
+        fields = (
+            "id",
+            "email",
+            "nom",
+            "prenom",
+            "nom_complet",
+            "telephone",
+            "role",
+            "est_actif",
+            "departement",
+            "date_creation",
+        )
+        read_only_fields = fields
+
+
+class LoginSerializer(serializers.Serializer):
+    email = serializers.EmailField()
+    password = serializers.CharField(write_only=True, trim_whitespace=False)
+
+    def validate(self, attrs):
+        email = attrs["email"].strip().lower()
+        employe = (
+            Employe.objects.select_related("departement")
+            .filter(email__iexact=email)
+            .first()
+        )
+
+        if employe is None or not employe.check_password(attrs["password"]):
+            raise AuthentificationError(
+                "Email ou mot de passe incorrect.",
+                code="invalid_credentials",
+            )
+
+        if not employe.est_actif:
+            raise AuthentificationError(
+                "Ce compte employé est désactivé.",
+                code="account_disabled",
+            )
+
+        attrs["user"] = employe
+        return attrs
+
+
+class EmployeWriteSerializer(serializers.ModelSerializer):
+    password = serializers.CharField(write_only=True, required=False, trim_whitespace=False)
+
+    class Meta:
+        model = Employe
+        fields = (
+            "nom",
+            "prenom",
+            "email",
+            "telephone",
+            "role",
+            "departement",
+            "password",
+        )
+
+    def validate_email(self, value: str) -> str:
+        return value.strip().lower()
+
+    def validate(self, attrs):
+        if self.instance is None and not attrs.get("password"):
+            raise serializers.ValidationError(
+                {"password": "Le mot de passe est obligatoire à la création."}
+            )
+        return attrs
+
+
+class ChangePasswordSerializer(serializers.Serializer):
+    ancien_mot_de_passe = serializers.CharField(write_only=True, trim_whitespace=False)
+    nouveau_mot_de_passe = serializers.CharField(write_only=True, trim_whitespace=False)
+    confirmation = serializers.CharField(write_only=True, trim_whitespace=False)
+
+    def validate(self, attrs):
+        if attrs["nouveau_mot_de_passe"] != attrs["confirmation"]:
+            raise serializers.ValidationError(
+                {"confirmation": "La confirmation ne correspond pas au nouveau mot de passe."}
+            )
+        return attrs
+
+
+class ResetPasswordSerializer(serializers.Serializer):
+    nouveau_mot_de_passe = serializers.CharField(write_only=True, trim_whitespace=False)
+    confirmation = serializers.CharField(write_only=True, trim_whitespace=False)
+
+    def validate(self, attrs):
+        if attrs["nouveau_mot_de_passe"] != attrs["confirmation"]:
+            raise serializers.ValidationError(
+                {"confirmation": "La confirmation ne correspond pas au nouveau mot de passe."}
+            )
+        return attrs
+
+
+class ToggleActiveSerializer(serializers.Serializer):
+    est_actif = serializers.BooleanField()

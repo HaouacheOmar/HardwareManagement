@@ -50,6 +50,14 @@ class ServiceITRequisError(BusinessLogicError):
     default_message = "Seul le service Informatique peut effectuer cette opération."
 
 
+class AuthentificationError(BusinessLogicError):
+    """Identifiants invalides ou compte désactivé (UC-01)."""
+
+    status_code = status.HTTP_401_UNAUTHORIZED
+    default_code = "authentification_echouee"
+    default_message = "Authentification impossible."
+
+
 def custom_exception_handler(exc: Exception, context: dict[str, Any]) -> Response | None:
     """Gestionnaire DRF global : normalise toutes les erreurs en JSON."""
 
@@ -68,9 +76,12 @@ def custom_exception_handler(exc: Exception, context: dict[str, Any]) -> Respons
     # restent dans leur format natif pour rester exploitables par le front.
     data = response.data
     if isinstance(data, dict) and set(data) == {"detail"}:
+        detail = data["detail"]
+        if isinstance(detail, (list, tuple)) and len(detail) == 1:
+            detail = detail[0]
         response.data = {
-            "detail": str(data["detail"]),
-            "code": getattr(exc, "default_code", "error"),
+            "detail": str(detail),
+            "code": getattr(detail, "code", None) or getattr(exc, "default_code", "error"),
         }
 
     return response

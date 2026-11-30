@@ -42,3 +42,24 @@ class StandardResultsSetPagination(PageNumberPagination):
                 "results": schema,
             },
         }
+
+
+class PaginatedResponseMixin:
+    """Helper de pagination pour les vues héritant directement d'``APIView``.
+
+    ``APIView`` n'applique pas automatiquement la pagination de DRF : ce mixin
+    évite de dupliquer la construction de l'enveloppe dans chaque application.
+    """
+
+    pagination_class = StandardResultsSetPagination
+
+    def paginated_response(self, queryset, serializer_class, **serializer_kwargs) -> Response:
+        paginator = self.pagination_class()
+        page = paginator.paginate_queryset(queryset, self.request, view=self)
+        serializer = serializer_class(
+            page,
+            many=True,
+            context={"request": self.request},
+            **serializer_kwargs,
+        )
+        return paginator.get_paginated_response(serializer.data)

@@ -8,6 +8,8 @@ from rest_framework.exceptions import AuthenticationFailed, PermissionDenied
 from rest_framework.request import Request
 from rest_framework.test import APIRequestFactory
 from rest_framework_simplejwt.exceptions import InvalidToken
+from rest_framework_simplejwt.settings import api_settings as jwt_settings
+from rest_framework_simplejwt.utils import get_md5_hash_password
 
 from apps.core.authentication import CookieJWTAuthentication, enforce_csrf
 from apps.core.cookies import clear_auth_cookies, set_auth_cookies
@@ -60,10 +62,16 @@ class CookieJWTAuthenticationTests(SimpleTestCase):
         return authentication
 
     def test_active_user_is_returned(self):
-        user = MagicMock(est_actif=True)
+        password_hash = "pbkdf2_sha256$600000$salt$hash"
+        user = MagicMock(est_actif=True, password=password_hash)
         authentication = self._authentication_with_user(user)
 
-        resolved = authentication.get_user({"user_id": 1})
+        resolved = authentication.get_user(
+            {
+                "user_id": 1,
+                jwt_settings.REVOKE_TOKEN_CLAIM: get_md5_hash_password(password_hash),
+            }
+        )
 
         self.assertIs(resolved, user)
 
