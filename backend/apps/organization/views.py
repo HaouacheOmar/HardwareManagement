@@ -1,4 +1,3 @@
-"""Contrôleurs REST de l'organisation et de l'authentification."""
 
 from __future__ import annotations
 
