@@ -1,0 +1,732 @@
+"""Tests métier du suivi d'exploitation et de l'audit des retours."""
+
+from datetime import date
+
+from django.test import TestCase
+
+from apps.catalog.models import (
+    Compatibilite,
+    Consommable,
+    Investissement,
+    TypeConsommable,
+    TypeInvestissement,
+)
+from apps.core.exceptions import (
+    BusinessLogicError,
+    ServiceITRequisError,
+    TransitionStatutInvalideError,
+)
+from apps.inventory import services as inventory_services
+from apps.inventory.models import Approvisionnement
+from apps.organization.models import Departement, Employe, Role
+from apps.tracking import selectors, services
+from apps.tracking.models import InstallationConsommable, RetourConsommable
+from apps.tracking.tasks import generer_rapport_mensuel_compteurs
+
+
+class TrackingServiceTestCase(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.it = Departement.objects.create(
+            nom_departement="Informatique",
+            code_departement="IT",
+            est_service_it=True,
+        )
+        cls.rh = Departement.objects.create(
+            nom_departement="Ressources Humaines",
+            code_departement="RH",
+        )
+        cls.fin = Departement.objects.create(
+            nom_departement="Finance",
+            code_departement="FIN",
+        )
+        cls.gestionnaire = Employe.objects.create_user(
+            email="gestionnaire@example.com",
+            password="Password123!",
+            nom="Gestion",
+            prenom="Stock",
+            departement=cls.it,
+            role=Role.GESTIONNAIRE_STOCK,
+        )
+        cls.transmetteur = Employe.objects.create_user(
+            email="transmetteur@example.com",
+            password="Password123!",
+            nom="Trans",
+            prenom="Met",
+            departement=cls.rh,
+            role=Role.EMPLOYE,
+        )
+        cls.employe_rh = Employe.objects.create_user(
+            email="employe.rh@example.com",
+            password="Password123!",
+            nom="Employe",
+            prenom="Rh",
+            departement=cls.rh,
+            role=Role.EMPLOYE,
+        )
+        cls.employe_fin = Employe.objects.create_user(
+            email="employe.fin@example.com",
+            password="Password123!",
+            nom="Employe",
+            prenom="Finance",
+            departement=cls.fin,
+            role=Role.EMPLOYE,
+        )
+
+    def setUp(self):
+        self.type_inv = TypeInvestissement.objects.create(
+            designation="Imprimante HP M404",
+            categorie=TypeInvestissement.Categorie.IMPRIMANTE,
+            marque="HP",
+            reference=f"TRK-INV-{self._testMethodName}",
+            unite_compteur=TypeInvestissement.UniteCompteur.PAGES,
+        )
+        self.type_cons = TypeConsommable.objects.create(
+            designation="Toner HP 59A",
+            categorie=TypeConsommable.Categorie.TONER,
+            reference=f"TRK-CONS-{self._testMethodName}",
+            unite_mesure=TypeConsommable.UniteMesure.UNITE,
+            unite_usage=TypeConsommable.UniteUsage.PAGES,
+            rendement_theorique=3000,
+            est_tracable_unitairement=True,
+        )
+        self.type_papier = TypeConsommable.objects.create(
+            designation="Ramette A4",
+            categorie=TypeConsommable.Categorie.PAPIER,
+            reference=f"TRK-PAPIER-{self._testMethodName}",
+            unite_mesure=TypeConsommable.UniteMesure.RAMETTE,
+            est_tracable_unitairement=False,
+        )
+        Compatibilite.objects.create(
+            type_investissement=self.type_inv,
+            type_consommable=self.type_cons,
+        )
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    def _creer_investissement_affecte(
+        self,
+        prefix: str,
+        *,
+        dept: Departement | None = None,
+        type_investissement: TypeInvestissement | None = None,
+    ) -> Investissement:
+        type_investissement = type_investissement or self.type_inv
+        inventory_services.enregistrer_approvisionnement(
+            operateur_it=self.gestionnaire,
+            type_investissement=type_investissement,
+            type_mouvement=Approvisionnement.TypeMouvement.STOCKAGE_INITIAL,
+            quantite_ajoutee=1,
+            equipements=[
+                {
+                    "code_inventaire": prefix,
+                    "numero_serie": f"SN-{prefix}",
+                    "date_acquisition": date(2026, 1, 1),
+                }
+            ],
+        )
+        investissement = Investissement.objects.get(code_inventaire=prefix)
+        inventory_services.creer_affectation(
+            operateur_it=self.gestionnaire,
+            dept_source=self.it,
+            dept_destinataire=dept or self.rh,
+            employe_transmetteur=self.transmetteur,
+            investissements=[investissement],
+        )
+        investissement.refresh_from_db()
+        return investissement
+
+    def _creer_toner_dote(
+        self, prefix: str, *, dept: Departement | None = None
+    ) -> Consommable:
+        inventory_services.enregistrer_approvisionnement(
+            operateur_it=self.gestionnaire,
+            type_consommable=self.type_cons,
+            type_mouvement=Approvisionnement.TypeMouvement.STOCKAGE_INITIAL,
+            quantite_ajoutee=1,
+            consommables=[{"code_barre_lot": prefix}],
+        )
+        consommable = Consommable.objects.get(code_barre_lot=prefix)
+        inventory_services.creer_dotation(
+            operateur_it=self.gestionnaire,
+            dept_source=self.it,
+            dept_destinataire=dept or self.rh,
+            employe_transmetteur=self.transmetteur,
+            lignes=[
+                {
+                    "type_consommable": self.type_cons,
+                    "quantite_dotee": 1,
+                    "consommables": [consommable],
+                }
+            ],
+        )
+        consommable.refresh_from_db()
+        return consommable
+
+    def _preparer_installation(
+        self, prefix: str, *, compteur: int = 12400, dept: Departement | None = None
+    ):
+        investissement = self._creer_investissement_affecte(
+            f"{prefix}-INV", dept=dept
+        )
+        consommable = self._creer_toner_dote(f"{prefix}-LOT", dept=dept)
+        installation = services.installer_consommable(
+            operateur_it=self.gestionnaire,
+            consommable=consommable,
+            investissement=investissement,
+            compteur_inv_debut=compteur,
+        )
+        return investissement, consommable, installation
+
+    # ------------------------------------------------------------------
+    # Installations
+    # ------------------------------------------------------------------
+
+    def test_installer_consommable(self):
+        investissement = self._creer_investissement_affecte("INST-INV")
+        consommable = self._creer_toner_dote("INST-LOT")
+
+        installation = services.installer_consommable(
+            operateur_it=self.gestionnaire,
+            consommable=consommable,
+            investissement=investissement,
+            compteur_inv_debut=12400,
+        )
+
+        self.assertTrue(installation.est_active)
+        self.assertEqual(installation.compteur_inv_debut, 12400)
+        consommable.refresh_from_db()
+        self.assertEqual(consommable.statut, Consommable.Statut.INSTALLE)
+
+    def test_installer_refuse_un_consommable_non_dote(self):
+        investissement = self._creer_investissement_affecte("INST-EN-STOCK-INV")
+        inventory_services.enregistrer_approvisionnement(
+            operateur_it=self.gestionnaire,
+            type_consommable=self.type_cons,
+            type_mouvement=Approvisionnement.TypeMouvement.STOCKAGE_INITIAL,
+            quantite_ajoutee=1,
+            consommables=[{"code_barre_lot": "INST-EN-STOCK-LOT"}],
+        )
+        consommable = Consommable.objects.get(code_barre_lot="INST-EN-STOCK-LOT")
+
+        with self.assertRaises(TransitionStatutInvalideError):
+            services.installer_consommable(
+                operateur_it=self.gestionnaire,
+                consommable=consommable,
+                investissement=investissement,
+                compteur_inv_debut=100,
+            )
+
+    def test_installer_refuse_un_consommable_incompatible(self):
+        autre_type_inv = TypeInvestissement.objects.create(
+            designation="Imprimante Canon",
+            categorie=TypeInvestissement.Categorie.IMPRIMANTE,
+            marque="Canon",
+            reference="TRK-CANON",
+            unite_compteur=TypeInvestissement.UniteCompteur.PAGES,
+        )
+        investissement = self._creer_investissement_affecte(
+            "INST-INCOMPAT-INV", type_investissement=autre_type_inv
+        )
+        consommable = self._creer_toner_dote("INST-INCOMPAT-LOT")
+
+        with self.assertRaises(BusinessLogicError) as ctx:
+            services.installer_consommable(
+                operateur_it=self.gestionnaire,
+                consommable=consommable,
+                investissement=investissement,
+                compteur_inv_debut=100,
+            )
+
+        self.assertEqual(ctx.exception.code, "consommable_incompatible")
+
+    def test_installer_refuse_un_departement_different(self):
+        investissement = self._creer_investissement_affecte(
+            "INST-FIN-INV", dept=self.fin
+        )
+        consommable = self._creer_toner_dote("INST-RH-LOT", dept=self.rh)
+
+        with self.assertRaises(BusinessLogicError) as ctx:
+            services.installer_consommable(
+                operateur_it=self.gestionnaire,
+                consommable=consommable,
+                investissement=investissement,
+                compteur_inv_debut=100,
+            )
+
+        self.assertEqual(ctx.exception.code, "departement_incompatible")
+
+    def test_installer_refuse_un_compteur_inferieur_au_compteur_actuel(self):
+        investissement = self._creer_investissement_affecte("INST-CTR-INV")
+        investissement.compteur_actuel = 1000
+        investissement.save(update_fields=["compteur_actuel"])
+        consommable = self._creer_toner_dote("INST-CTR-LOT")
+
+        with self.assertRaises(BusinessLogicError) as ctx:
+            services.installer_consommable(
+                operateur_it=self.gestionnaire,
+                consommable=consommable,
+                investissement=investissement,
+                compteur_inv_debut=500,
+            )
+
+        self.assertEqual(ctx.exception.code, "compteur_incoherent")
+
+    def test_installer_exige_un_operateur_it(self):
+        investissement = self._creer_investissement_affecte("INST-NON-IT-INV")
+        consommable = self._creer_toner_dote("INST-NON-IT-LOT")
+
+        with self.assertRaises(ServiceITRequisError):
+            services.installer_consommable(
+                operateur_it=self.employe_rh,
+                consommable=consommable,
+                investissement=investissement,
+                compteur_inv_debut=100,
+            )
+
+    # ------------------------------------------------------------------
+    # Retraits
+    # ------------------------------------------------------------------
+
+    def test_retirer_consommable(self):
+        _, consommable, installation = self._preparer_installation("RETRAIT")
+
+        closed = services.retirer_consommable(
+            operateur_it=self.gestionnaire,
+            installation=installation,
+            compteur_inv_fin=13000,
+        )
+
+        self.assertFalse(closed.est_active)
+        self.assertEqual(closed.compteur_inv_fin, 13000)
+        consommable.refresh_from_db()
+        self.assertEqual(consommable.statut, Consommable.Statut.CONSOMME)
+
+    def test_retirer_refuse_une_installation_deja_cloturee(self):
+        _, _, installation = self._preparer_installation("RETRAIT-DEUX")
+        services.retirer_consommable(
+            operateur_it=self.gestionnaire,
+            installation=installation,
+            compteur_inv_fin=13000,
+        )
+
+        with self.assertRaises(BusinessLogicError) as ctx:
+            services.retirer_consommable(
+                operateur_it=self.gestionnaire,
+                installation=installation,
+                compteur_inv_fin=14000,
+            )
+
+        self.assertEqual(ctx.exception.code, "installation_deja_cloturee")
+
+    def test_retirer_refuse_un_compteur_inferieur(self):
+        _, _, installation = self._preparer_installation(
+            "RETRAIT-CTR", compteur=12400
+        )
+
+        with self.assertRaises(BusinessLogicError):
+            services.retirer_consommable(
+                operateur_it=self.gestionnaire,
+                installation=installation,
+                compteur_inv_fin=12000,
+            )
+
+    # ------------------------------------------------------------------
+    # Relevés de compteurs
+    # ------------------------------------------------------------------
+
+    def test_enregistrer_releve_compteur(self):
+        investissement = self._creer_investissement_affecte("RELEVE-INV")
+
+        releve = services.enregistrer_releve_compteur(
+            operateur_it=self.gestionnaire,
+            investissement=investissement,
+            date_debut_periode=date(2026, 1, 1),
+            date_fin_periode=date(2026, 1, 31),
+            compteur_debut=12000,
+            compteur_fin=12500,
+        )
+
+        self.assertEqual(releve.consommation, 500)
+        investissement.refresh_from_db()
+        self.assertEqual(investissement.compteur_actuel, 12500)
+
+    def test_releve_refuse_des_dates_incoherentes(self):
+        investissement = self._creer_investissement_affecte("RELEVE-DATES")
+
+        with self.assertRaises(BusinessLogicError) as ctx:
+            services.enregistrer_releve_compteur(
+                operateur_it=self.gestionnaire,
+                investissement=investissement,
+                date_debut_periode=date(2026, 1, 31),
+                date_fin_periode=date(2026, 1, 1),
+                compteur_debut=12000,
+                compteur_fin=12500,
+            )
+
+        self.assertEqual(ctx.exception.code, "periode_invalide")
+
+    def test_releve_refuse_un_compteur_decroissant(self):
+        investissement = self._creer_investissement_affecte("RELEVE-DECROISSANT")
+        investissement.compteur_actuel = 13000
+        investissement.save(update_fields=["compteur_actuel"])
+
+        with self.assertRaises(BusinessLogicError) as ctx:
+            services.enregistrer_releve_compteur(
+                operateur_it=self.gestionnaire,
+                investissement=investissement,
+                date_debut_periode=date(2026, 1, 1),
+                date_fin_periode=date(2026, 1, 31),
+                compteur_debut=12000,
+                compteur_fin=13500,
+            )
+
+        self.assertEqual(ctx.exception.code, "compteur_incoherent")
+
+    def test_releve_exige_un_operateur_it(self):
+        investissement = self._creer_investissement_affecte("RELEVE-NON-IT")
+
+        with self.assertRaises(ServiceITRequisError):
+            services.enregistrer_releve_compteur(
+                operateur_it=self.employe_rh,
+                investissement=investissement,
+                date_debut_periode=date(2026, 1, 1),
+                date_fin_periode=date(2026, 1, 31),
+                compteur_debut=12000,
+                compteur_fin=12500,
+            )
+
+    # ------------------------------------------------------------------
+    # Retours
+    # ------------------------------------------------------------------
+
+    def test_declarer_retour_tracable(self):
+        consommable = self._creer_toner_dote("RETOUR-LOT")
+
+        retour = services.declarer_retour_consommable(
+            declarant=self.employe_rh,
+            type_consommable=self.type_cons,
+            consommable=consommable,
+            quantite_retournee=1,
+            motif_retour="Arrêt prématuré",
+            usage_declare_dept=400,
+        )
+
+        self.assertEqual(retour.departement_retour, self.rh)
+        self.assertIsNone(retour.employe_it)
+        self.assertFalse(retour.est_traite)
+        self.assertEqual(retour.usage_declare_dept, 400)
+
+    def test_declarer_retour_refuse_un_autre_departement(self):
+        consommable = self._creer_toner_dote("RETOUR-AUTRE", dept=self.rh)
+
+        with self.assertRaises(BusinessLogicError) as ctx:
+            services.declarer_retour_consommable(
+                declarant=self.employe_fin,
+                type_consommable=self.type_cons,
+                consommable=consommable,
+                quantite_retournee=1,
+                motif_retour="Retour",
+            )
+
+        self.assertEqual(ctx.exception.code, "departement_incompatible")
+
+    def test_declarer_retour_non_tracable(self):
+        inventory_services.enregistrer_approvisionnement(
+            operateur_it=self.gestionnaire,
+            type_consommable=self.type_papier,
+            type_mouvement=Approvisionnement.TypeMouvement.STOCKAGE_INITIAL,
+            quantite_ajoutee=10,
+        )
+
+        retour = services.declarer_retour_consommable(
+            declarant=self.employe_rh,
+            type_consommable=self.type_papier,
+            quantite_retournee=2,
+            motif_retour="Excédent de stock",
+        )
+
+        self.assertIsNone(retour.consommable)
+        self.assertEqual(retour.quantite_retournee, 2)
+
+    def test_declarer_retour_refuse_un_doublon(self):
+        consommable = self._creer_toner_dote("RETOUR-DOUBLON")
+        services.declarer_retour_consommable(
+            declarant=self.employe_rh,
+            type_consommable=self.type_cons,
+            consommable=consommable,
+            quantite_retournee=1,
+            motif_retour="Retour",
+        )
+
+        with self.assertRaises(BusinessLogicError) as ctx:
+            services.declarer_retour_consommable(
+                declarant=self.employe_rh,
+                type_consommable=self.type_cons,
+                consommable=consommable,
+                quantite_retournee=1,
+                motif_retour="Retour",
+            )
+
+        self.assertEqual(ctx.exception.code, "retour_deja_declare")
+
+    # ------------------------------------------------------------------
+    # Diagnostics
+    # ------------------------------------------------------------------
+
+    def test_diagnostic_scenario_anomalie_departement(self):
+        investissement, consommable, installation = self._preparer_installation(
+            "DIAG-ANOMALIE", compteur=12400
+        )
+        retour = services.declarer_retour_consommable(
+            declarant=self.employe_rh,
+            type_consommable=self.type_cons,
+            consommable=consommable,
+            quantite_retournee=1,
+            motif_retour="Arrêt prématuré",
+            usage_declare_dept=400,
+        )
+
+        retour = services.valider_diagnostic_retour(
+            retour=retour,
+            employe_it=self.gestionnaire,
+            compteur_inv_fin=15350,
+        )
+
+        self.assertEqual(retour.usage_verifie_inv, 2950)
+        self.assertEqual(
+            retour.verdict_diagnostic,
+            RetourConsommable.VerdictDiagnostic.ANOMALIE_DEPT,
+        )
+        self.assertTrue(retour.est_traite)
+        self.assertEqual(retour.employe_it, self.gestionnaire)
+
+        installation.refresh_from_db()
+        self.assertEqual(installation.compteur_inv_fin, 15350)
+        self.assertFalse(installation.est_active)
+
+        consommable.refresh_from_db()
+        self.assertEqual(consommable.statut, Consommable.Statut.RETOURNE)
+
+    def test_diagnostic_verdict_usure_normale(self):
+        _, consommable, _ = self._preparer_installation(
+            "DIAG-USURE", compteur=0
+        )
+        retour = services.declarer_retour_consommable(
+            declarant=self.employe_rh,
+            type_consommable=self.type_cons,
+            consommable=consommable,
+            quantite_retournee=1,
+            motif_retour="Rendement atteint",
+            usage_declare_dept=3000,
+        )
+
+        retour = services.valider_diagnostic_retour(
+            retour=retour,
+            employe_it=self.gestionnaire,
+            compteur_inv_fin=3000,
+        )
+
+        self.assertEqual(retour.usage_verifie_inv, 3000)
+        self.assertEqual(
+            retour.verdict_diagnostic,
+            RetourConsommable.VerdictDiagnostic.USURE_NORMALE,
+        )
+
+    def test_diagnostic_erreur_dotation_remet_en_stock(self):
+        consommable = self._creer_toner_dote("DIAG-ERREUR")
+        retour = services.declarer_retour_consommable(
+            declarant=self.employe_rh,
+            type_consommable=self.type_cons,
+            consommable=consommable,
+            quantite_retournee=1,
+            motif_retour="Erreur de dotation",
+        )
+
+        retour = services.valider_diagnostic_retour(
+            retour=retour,
+            employe_it=self.gestionnaire,
+            verdict_diagnostic=RetourConsommable.VerdictDiagnostic.ERREUR_DOTATION,
+        )
+
+        consommable.refresh_from_db()
+        self.assertEqual(consommable.statut, Consommable.Statut.EN_STOCK)
+        self.type_cons.refresh_from_db()
+        self.assertEqual(self.type_cons.quantite_stock_actuelle, 1)
+
+    def test_diagnostic_non_tracable_erreur_dotation_reintegre_le_stock(self):
+        inventory_services.enregistrer_approvisionnement(
+            operateur_it=self.gestionnaire,
+            type_consommable=self.type_papier,
+            type_mouvement=Approvisionnement.TypeMouvement.STOCKAGE_INITIAL,
+            quantite_ajoutee=10,
+        )
+        inventory_services.creer_dotation(
+            operateur_it=self.gestionnaire,
+            dept_source=self.it,
+            dept_destinataire=self.rh,
+            employe_transmetteur=self.transmetteur,
+            lignes=[
+                {
+                    "type_consommable": self.type_papier,
+                    "quantite_dotee": 2,
+                }
+            ],
+        )
+        retour = services.declarer_retour_consommable(
+            declarant=self.employe_rh,
+            type_consommable=self.type_papier,
+            quantite_retournee=2,
+            motif_retour="Erreur de dotation",
+        )
+
+        services.valider_diagnostic_retour(
+            retour=retour,
+            employe_it=self.gestionnaire,
+            verdict_diagnostic=RetourConsommable.VerdictDiagnostic.ERREUR_DOTATION,
+        )
+
+        self.type_papier.refresh_from_db()
+        self.assertEqual(self.type_papier.quantite_stock_actuelle, 10)
+
+    def test_diagnostic_non_tracable_exige_un_verdict(self):
+        retour = services.declarer_retour_consommable(
+            declarant=self.employe_rh,
+            type_consommable=self.type_papier,
+            quantite_retournee=1,
+            motif_retour="Retour",
+        )
+
+        with self.assertRaises(BusinessLogicError) as ctx:
+            services.valider_diagnostic_retour(
+                retour=retour,
+                employe_it=self.gestionnaire,
+            )
+
+        self.assertEqual(ctx.exception.code, "verdict_requis")
+
+    def test_diagnostic_refuse_un_second_traitement(self):
+        _, consommable, _ = self._preparer_installation("DIAG-DEUX", compteur=0)
+        retour = services.declarer_retour_consommable(
+            declarant=self.employe_rh,
+            type_consommable=self.type_cons,
+            consommable=consommable,
+            quantite_retournee=1,
+            motif_retour="Retour",
+            usage_declare_dept=3000,
+        )
+        services.valider_diagnostic_retour(
+            retour=retour,
+            employe_it=self.gestionnaire,
+            compteur_inv_fin=3000,
+        )
+
+        with self.assertRaises(BusinessLogicError) as ctx:
+            services.valider_diagnostic_retour(
+                retour=retour,
+                employe_it=self.gestionnaire,
+                commentaire_it="Deuxième passage",
+            )
+
+        self.assertEqual(ctx.exception.code, "retour_deja_traite")
+
+    def test_diagnostic_exige_un_operateur_it(self):
+        _, consommable, _ = self._preparer_installation("DIAG-NON-IT")
+        retour = services.declarer_retour_consommable(
+            declarant=self.employe_rh,
+            type_consommable=self.type_cons,
+            consommable=consommable,
+            quantite_retournee=1,
+            motif_retour="Retour",
+        )
+
+        with self.assertRaises(ServiceITRequisError):
+            services.valider_diagnostic_retour(
+                retour=retour,
+                employe_it=self.employe_rh,
+                compteur_inv_fin=13000,
+            )
+
+    # ------------------------------------------------------------------
+    # Selectors et tâches
+    # ------------------------------------------------------------------
+
+    def test_selecteurs_cloisonnent_par_departement(self):
+        inv_rh, toner_rh, _ = self._preparer_installation(
+            "VIS-RH", dept=self.rh
+        )
+        inv_fin, toner_fin, _ = self._preparer_installation(
+            "VIS-FIN", dept=self.fin
+        )
+        retour_rh = services.declarer_retour_consommable(
+            declarant=self.employe_rh,
+            type_consommable=self.type_cons,
+            consommable=toner_rh,
+            quantite_retournee=1,
+            motif_retour="Retour RH",
+        )
+        retour_fin = services.declarer_retour_consommable(
+            declarant=self.employe_fin,
+            type_consommable=self.type_cons,
+            consommable=toner_fin,
+            quantite_retournee=1,
+            motif_retour="Retour FIN",
+        )
+
+        self.assertEqual(
+            set(selectors.get_installations_for_user(user=self.gestionnaire)),
+            set(InstallationConsommable.objects.all()),
+        )
+        self.assertEqual(
+            list(selectors.get_installations_for_user(user=self.employe_rh)),
+            list(InstallationConsommable.objects.filter(investissement=inv_rh)),
+        )
+
+        self.assertEqual(
+            set(selectors.get_retours_for_user(user=self.gestionnaire)),
+            {retour_rh, retour_fin},
+        )
+        self.assertEqual(
+            list(selectors.get_retours_for_user(user=self.employe_rh)),
+            [retour_rh],
+        )
+        self.assertEqual(
+            list(selectors.get_retours_for_user(user=self.employe_fin)),
+            [retour_fin],
+        )
+        self.assertEqual(
+            list(selectors.list_retours_en_attente(user=self.gestionnaire)),
+            list(RetourConsommable.objects.filter(verdict_diagnostic__isnull=True)),
+        )
+        self.assertEqual(
+            selectors.list_retours_en_attente(user=self.employe_rh).count(), 0
+        )
+
+    def test_rapport_mensuel_par_departement(self):
+        inv_rh = self._creer_investissement_affecte("RAP-RH-INV", dept=self.rh)
+        inv_fin = self._creer_investissement_affecte("RAP-FIN-INV", dept=self.fin)
+        services.enregistrer_releve_compteur(
+            operateur_it=self.gestionnaire,
+            investissement=inv_rh,
+            date_debut_periode=date(2026, 1, 1),
+            date_fin_periode=date(2026, 1, 31),
+            compteur_debut=0,
+            compteur_fin=1000,
+        )
+        services.enregistrer_releve_compteur(
+            operateur_it=self.gestionnaire,
+            investissement=inv_fin,
+            date_debut_periode=date(2026, 1, 1),
+            date_fin_periode=date(2026, 1, 31),
+            compteur_debut=0,
+            compteur_fin=500,
+        )
+
+        rapport = generer_rapport_mensuel_compteurs(annee=2026, mois=1)
+
+        par_departement = {entree["departement"]: entree for entree in rapport}
+        self.assertEqual(par_departement["Ressources Humaines"]["consommation_compteurs"], 1000)
+        self.assertEqual(par_departement["Finance"]["consommation_compteurs"], 500)
+        self.assertEqual(par_departement["Finance"]["nb_releves"], 1)

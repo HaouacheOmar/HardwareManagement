@@ -1,0 +1,628 @@
+"""Services métier du suivi d'exploitation et de l'audit des retours.
+
+Chaque écriture est atomique et verrouille les objets physiques concernés
+(`select_for_update`) avant toute transition de statut dans le catalogue.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
+from django.utils import timezone
+
+from apps.catalog.models import Consommable, Investissement, TypeConsommable
+from apps.catalog.services import (
+    adjust_type_consommable_stock,
+    change_consommable_statut,
+    invalidate_departement_assets_cache,
+    invalidate_types_consommable_cache,
+    update_investissement_compteur,
+)
+from apps.core.cache import CacheKeys, invalidate, invalidate_prefix
+from apps.core.exceptions import (
+    BusinessLogicError,
+    ServiceITRequisError,
+    TransitionStatutInvalideError,
+)
+from apps.organization.models import Employe
+
+from .models import InstallationConsommable, ReleveCompteur, RetourConsommable
+
+# Seuil d'usure considéré comme normal par rapport au rendement théorique.
+SEUIL_USURE_NORMALE = 0.9
+# Écart minimal entre usage vérifié et usage déclaré pour qualifier une anomalie.
+RATIO_ANOMALIE_DEPT = 1.5
+
+
+
+def _assert_it_operator(operateur_it: Employe) -> None:
+    """Vérifie que l'opérateur est un compte actif du service informatique."""
+    departement = getattr(operateur_it, "departement", None)
+    if not getattr(operateur_it, "est_actif", False) or not (
+        departement and departement.est_service_it
+    ):
+        raise ServiceITRequisError(
+            "L'opérateur doit être un compte actif du service informatique."
+        )
+
+
+def _assert_declarant(declarant: Employe) -> None:
+    if not getattr(declarant, "est_actif", False) or not getattr(
+        declarant, "departement_id", None
+    ):
+        raise BusinessLogicError(
+            "Le déclarant doit être un compte employé actif rattaché à un département.",
+            code="declarant_invalide",
+        )
+
+
+def _catalog_error(exc: DjangoValidationError) -> BusinessLogicError:
+    message = exc.messages[0] if exc.messages else str(exc)
+    return BusinessLogicError(message, code="catalogue_invalide")
+
+
+def _invalidate_tracking_caches(
+    *, departement_ids: Iterable[int | None] = ()
+) -> None:
+    """Invalide les caches dépendants après commit (IMPLEMENTATION §5.6)."""
+    invalidate_types_consommable_cache()
+    for departement_id in {dept_id for dept_id in departement_ids if dept_id}:
+        invalidate_departement_assets_cache(departement_id=departement_id)
+    invalidate(CacheKeys.DASHBOARD_IT_SUMMARY)
+    invalidate_prefix("tracking:")
+
+
+def _get_attribution(consommable: Consommable):
+    """Retourne l'attribution de dotation du consommable, ou ``None``."""
+    return getattr(consommable, "attribution", None)
+
+
+def _change_consommable_statut(
+    *, consommable: Consommable, new_statut: str
+) -> Consommable:
+    try:
+        return change_consommable_statut(
+            consommable=consommable,
+            new_statut=new_statut,
+        )
+    except DjangoValidationError as exc:
+        raise _catalog_error(exc) from exc
+
+
+
+
+@transaction.atomic
+def installer_consommable(
+    *,
+    operateur_it: Employe,
+    consommable: Consommable,
+    investissement: Investissement,
+    compteur_inv_debut: int,
+) -> InstallationConsommable:
+    """Monte un consommable doté sur un équipement affecté (UC-06).
+
+    Vérifie la compatibilité catalogue, l'appartenance du consommable et de
+    l'équipement au même département, puis bascule la pièce au statut
+    ``INSTALLE``.
+    """
+    _assert_it_operator(operateur_it)
+
+    if compteur_inv_debut is None or compteur_inv_debut < 0:
+        raise BusinessLogicError(
+            "Le compteur de début doit être positif ou nul.",
+            code="compteur_invalide",
+        )
+
+    locked_consommable = (
+        Consommable.objects.select_for_update()
+        .select_related("type_consommable")
+        .get(pk=consommable.pk)
+    )
+    locked_investissement = (
+        Investissement.objects.select_for_update()
+        .select_related("type_investissement", "departement_actuel")
+        .get(pk=investissement.pk)
+    )
+
+    if locked_consommable.statut != Consommable.Statut.DOTE:
+        raise TransitionStatutInvalideError(
+            f"Le consommable {locked_consommable} doit être au statut DOTE "
+            f"pour être installé (statut actuel : {locked_consommable.statut})."
+        )
+
+    if locked_investissement.statut != Investissement.Statut.AFFECTE:
+        raise TransitionStatutInvalideError(
+            f"L'équipement {locked_investissement.code_inventaire} doit être "
+            "affecté à un département pour recevoir un consommable."
+        )
+
+    attribution = _get_attribution(locked_consommable)
+    if attribution is None:
+        raise BusinessLogicError(
+            "Le consommable n'est rattaché à aucune dotation.",
+            code="consommable_non_dote",
+        )
+
+    if (
+        attribution.dotation.dept_destinataire_id
+        != locked_investissement.departement_actuel_id
+    ):
+        raise BusinessLogicError(
+            "Le consommable et l'équipement doivent appartenir au même département.",
+            code="departement_incompatible",
+        )
+
+    compatible = locked_investissement.type_investissement.compatibilites.filter(
+        type_consommable_id=locked_consommable.type_consommable_id
+    ).exists()
+    if not compatible:
+        raise BusinessLogicError(
+            f"Le consommable {locked_consommable.type_consommable.designation} "
+            f"n'est pas compatible avec l'équipement "
+            f"{locked_investissement.type_investissement.designation}.",
+            code="consommable_incompatible",
+        )
+
+    if (
+        locked_investissement.compteur_actuel is not None
+        and compteur_inv_debut < locked_investissement.compteur_actuel
+    ):
+        raise BusinessLogicError(
+            f"Le compteur de début ({compteur_inv_debut}) ne peut pas être "
+            f"inférieur au compteur actuel de l'équipement "
+            f"({locked_investissement.compteur_actuel}) (RG-03).",
+            code="compteur_incoherent",
+        )
+
+    installation = InstallationConsommable.objects.create(
+        consommable=locked_consommable,
+        investissement=locked_investissement,
+        compteur_inv_debut=compteur_inv_debut,
+    )
+    _change_consommable_statut(
+        consommable=locked_consommable,
+        new_statut=Consommable.Statut.INSTALLE,
+    )
+
+    departement_id = locked_investissement.departement_actuel_id
+    transaction.on_commit(
+        lambda: _invalidate_tracking_caches(departement_ids=(departement_id,))
+    )
+    return installation
+
+
+@transaction.atomic
+def retirer_consommable(
+    *,
+    operateur_it: Employe,
+    installation: InstallationConsommable,
+    compteur_inv_fin: int,
+    date_retrait=None,
+) -> InstallationConsommable:
+    """Clôture une installation et marque le consommable comme consommé."""
+    _assert_it_operator(operateur_it)
+
+    locked = (
+        InstallationConsommable.objects.select_for_update()
+        .select_related("consommable", "investissement")
+        .get(pk=installation.pk)
+    )
+
+    if locked.date_retrait is not None:
+        raise BusinessLogicError(
+            "Cette installation est déjà clôturée.",
+            code="installation_deja_cloturee",
+        )
+
+    if compteur_inv_fin is None or compteur_inv_fin < locked.compteur_inv_debut:
+        raise BusinessLogicError(
+            f"Le compteur de fin ({compteur_inv_fin}) doit être supérieur ou "
+            f"égal au compteur de début ({locked.compteur_inv_debut}) (RG-03).",
+            code="compteur_incoherent",
+        )
+
+    locked_consommable = Consommable.objects.select_for_update().get(
+        pk=locked.consommable_id
+    )
+    if locked_consommable.statut != Consommable.Statut.INSTALLE:
+        raise TransitionStatutInvalideError(
+            f"Le consommable {locked_consommable} n'est pas installé "
+            f"(statut actuel : {locked_consommable.statut})."
+        )
+
+    locked.date_retrait = date_retrait or timezone.now()
+    locked.compteur_inv_fin = compteur_inv_fin
+    locked.full_clean()
+    locked.save(update_fields=["date_retrait", "compteur_inv_fin"])
+
+    _change_consommable_statut(
+        consommable=locked_consommable,
+        new_statut=Consommable.Statut.CONSOMME,
+    )
+
+    departement_id = locked.investissement.departement_actuel_id
+    transaction.on_commit(
+        lambda: _invalidate_tracking_caches(departement_ids=(departement_id,))
+    )
+    return locked
+
+
+
+@transaction.atomic
+def enregistrer_releve_compteur(
+    *,
+    operateur_it: Employe,
+    investissement: Investissement,
+    date_debut_periode,
+    date_fin_periode,
+    compteur_debut: int,
+    compteur_fin: int,
+) -> ReleveCompteur:
+    """Enregistre un relevé périodique et met à jour le compteur de l'équipement."""
+    _assert_it_operator(operateur_it)
+
+    if date_debut_periode is None or date_fin_periode is None:
+        raise BusinessLogicError(
+            "Les dates de début et de fin de période sont obligatoires.",
+            code="periode_invalide",
+        )
+    if date_fin_periode < date_debut_periode:
+        raise BusinessLogicError(
+            "La date de fin de période doit être postérieure ou égale à la "
+            "date de début.",
+            code="periode_invalide",
+        )
+    if compteur_debut is None or compteur_fin is None or compteur_debut < 0:
+        raise BusinessLogicError(
+            "Les compteurs doivent être positifs ou nuls.",
+            code="compteur_invalide",
+        )
+    if compteur_fin < compteur_debut:
+        raise BusinessLogicError(
+            "Le compteur de fin doit être supérieur ou égal au compteur de début.",
+            code="compteur_incoherent",
+        )
+
+    locked = Investissement.objects.select_for_update().get(pk=investissement.pk)
+
+    if (
+        locked.compteur_actuel is not None
+        and compteur_debut < locked.compteur_actuel
+    ):
+        raise BusinessLogicError(
+            f"Le compteur de début ({compteur_debut}) ne peut pas être "
+            f"inférieur au dernier compteur validé ({locked.compteur_actuel}) "
+            "(RG-03).",
+            code="compteur_incoherent",
+        )
+
+    dernier = (
+        ReleveCompteur.objects.filter(investissement=locked)
+        .order_by("-date_fin_periode", "-id")
+        .first()
+    )
+    if dernier is not None and compteur_debut < dernier.compteur_fin:
+        raise BusinessLogicError(
+            f"Le compteur de début ({compteur_debut}) ne peut pas être "
+            f"inférieur au dernier relevé ({dernier.compteur_fin}) (RG-03).",
+            code="compteur_incoherent",
+        )
+
+    releve = ReleveCompteur.objects.create(
+        investissement=locked,
+        date_debut_periode=date_debut_periode,
+        date_fin_periode=date_fin_periode,
+        compteur_debut=compteur_debut,
+        compteur_fin=compteur_fin,
+    )
+
+    try:
+        update_investissement_compteur(
+            investissement_id=locked.pk,
+            nouveau_compteur=compteur_fin,
+        )
+    except DjangoValidationError as exc:
+        raise _catalog_error(exc) from exc
+
+    departement_id = locked.departement_actuel_id
+    transaction.on_commit(
+        lambda: _invalidate_tracking_caches(departement_ids=(departement_id,))
+    )
+    return releve
+
+
+
+
+@transaction.atomic
+def declarer_retour_consommable(
+    *,
+    declarant: Employe,
+    type_consommable: TypeConsommable,
+    quantite_retournee: int,
+    motif_retour: str,
+    consommable: Consommable | None = None,
+    usage_declare_dept: int | None = None,
+) -> RetourConsommable:
+    """Déclare la restitution d'un consommable par un département (UC-07)."""
+    _assert_declarant(declarant)
+
+    if not motif_retour or not motif_retour.strip():
+        raise BusinessLogicError(
+            "Le motif du retour est obligatoire.",
+            code="motif_retour_obligatoire",
+        )
+    if quantite_retournee is None or quantite_retournee <= 0:
+        raise BusinessLogicError(
+            "La quantité retournée doit être strictement positive.",
+            code="quantite_invalide",
+        )
+    if usage_declare_dept is not None and usage_declare_dept < 0:
+        raise BusinessLogicError(
+            "L'usage déclaré doit être positif ou nul.",
+            code="usage_invalide",
+        )
+
+    if type_consommable.est_tracable_unitairement:
+        if consommable is None:
+            raise BusinessLogicError(
+                "Une pièce physique précise doit être fournie pour un "
+                "consommable traçable unitairement.",
+                code="consommable_requis",
+            )
+        if quantite_retournee != 1:
+            raise BusinessLogicError(
+                "La quantité retournée d'un consommable traçable est toujours 1.",
+                code="quantite_invalide",
+            )
+
+        locked_consommable = (
+            Consommable.objects.select_for_update()
+            .select_related("type_consommable")
+            .get(pk=consommable.pk)
+        )
+        if locked_consommable.type_consommable_id != type_consommable.pk:
+            raise BusinessLogicError(
+                "Le consommable retourné n'appartient pas au type déclaré.",
+                code="consommable_incompatible",
+            )
+        if locked_consommable.statut not in (
+            Consommable.Statut.DOTE,
+            Consommable.Statut.INSTALLE,
+        ):
+            raise TransitionStatutInvalideError(
+                f"Le consommable {locked_consommable} ne peut pas être retourné "
+                f"depuis le statut {locked_consommable.statut}."
+            )
+
+        attribution = _get_attribution(locked_consommable)
+        if attribution is None or (
+            attribution.dotation.dept_destinataire_id != declarant.departement_id
+        ):
+            raise BusinessLogicError(
+                "Vous ne pouvez retourner qu'un consommable doté à votre département.",
+                code="departement_incompatible",
+            )
+
+        if RetourConsommable.objects.filter(consommable=locked_consommable).exists():
+            raise BusinessLogicError(
+                "Un dossier de retour existe déjà pour ce consommable.",
+                code="retour_deja_declare",
+            )
+    else:
+        if consommable is not None:
+            raise BusinessLogicError(
+                "Un consommable non traçable unitairement ne référence pas de "
+                "pièce physique.",
+                code="consommable_non_tracable",
+            )
+        locked_consommable = None
+
+    retour = RetourConsommable.objects.create(
+        type_consommable=type_consommable,
+        consommable=locked_consommable,
+        departement_retour=declarant.departement,
+        quantite_retournee=quantite_retournee,
+        motif_retour=motif_retour.strip(),
+        usage_declare_dept=usage_declare_dept,
+    )
+    return retour
+
+
+def _verdict_automatique(
+    *, retour: RetourConsommable, usage_verifie: int, statut_consommable: str | None
+) -> str:
+    """Détermine le verdict technique à partir des compteurs et du rendement."""
+    if statut_consommable == Consommable.Statut.DOTE and usage_verifie == 0:
+        return RetourConsommable.VerdictDiagnostic.ERREUR_DOTATION
+
+    rendement = retour.type_consommable.rendement_theorique
+    usage_declare = retour.usage_declare_dept
+
+    if (
+        usage_declare is not None
+        and usage_verifie >= usage_declare * RATIO_ANOMALIE_DEPT
+        and (rendement is None or usage_verifie >= rendement * 0.5)
+    ):
+        return RetourConsommable.VerdictDiagnostic.ANOMALIE_DEPT
+
+    if rendement and usage_verifie >= rendement * SEUIL_USURE_NORMALE:
+        return RetourConsommable.VerdictDiagnostic.USURE_NORMALE
+
+    if usage_declare is not None and usage_verifie <= usage_declare * 1.2:
+        return RetourConsommable.VerdictDiagnostic.DEFAUT_CONSOMMABLE
+
+    return RetourConsommable.VerdictDiagnostic.USURE_NORMALE
+
+
+def _cloturer_installation_active(
+    *,
+    consommable: Consommable,
+    compteur_inv_fin: int | None,
+) -> int | None:
+    """Clôt l'installation active du consommable et retourne l'usage vérifié."""
+    installation = (
+        InstallationConsommable.objects.select_for_update()
+        .select_related("investissement")
+        .filter(consommable=consommable, date_retrait__isnull=True)
+        .order_by("-date_installation", "-id")
+        .first()
+    )
+
+    if installation is None:
+        dernier = (
+            InstallationConsommable.objects.filter(
+                consommable=consommable,
+                compteur_inv_fin__isnull=False,
+            )
+            .order_by("-date_installation", "-id")
+            .first()
+        )
+        if dernier is None:
+            return 0 if consommable.statut == Consommable.Statut.DOTE else None
+        return dernier.compteur_inv_fin - dernier.compteur_inv_debut
+
+    if compteur_inv_fin is None:
+        compteur_inv_fin = installation.investissement.compteur_actuel
+
+    if compteur_inv_fin is None or compteur_inv_fin < installation.compteur_inv_debut:
+        raise BusinessLogicError(
+            "Un compteur de fin supérieur ou égal au compteur de début est "
+            "obligatoire pour clôturer l'installation (RG-03).",
+            code="compteur_incoherent",
+        )
+
+    installation.date_retrait = timezone.now()
+    installation.compteur_inv_fin = compteur_inv_fin
+    installation.full_clean()
+    installation.save(update_fields=["date_retrait", "compteur_inv_fin"])
+    return compteur_inv_fin - installation.compteur_inv_debut
+
+
+@transaction.atomic
+def valider_diagnostic_retour(
+    *,
+    retour: RetourConsommable,
+    employe_it: Employe,
+    verdict_diagnostic: str | None = None,
+    commentaire_it: str | None = None,
+    compteur_inv_fin: int | None = None,
+) -> RetourConsommable:
+    """Clôt l'audit d'un retour, calcule l'usage réel et applique le verdict."""
+    _assert_it_operator(employe_it)
+
+    locked = (
+        RetourConsommable.objects.select_for_update()
+        .select_related("type_consommable", "consommable")
+        .get(pk=retour.pk)
+    )
+
+    if locked.verdict_diagnostic is not None:
+        raise BusinessLogicError(
+            "Ce dossier de retour a déjà été diagnostiqué.",
+            code="retour_deja_traite",
+        )
+
+    if verdict_diagnostic is not None and (
+        verdict_diagnostic not in RetourConsommable.VerdictDiagnostic.values
+    ):
+        raise BusinessLogicError(
+            f"Verdict de diagnostic inconnu : {verdict_diagnostic}.",
+            code="verdict_invalide",
+        )
+
+    usage_verifie: int | None = None
+    statut_consommable: str | None = None
+
+    if locked.consommable is not None:
+        locked_consommable = Consommable.objects.select_for_update().get(
+            pk=locked.consommable_id
+        )
+        if locked_consommable.type_consommable_id != locked.type_consommable_id:
+            raise BusinessLogicError(
+                "Le consommable du retour ne correspond pas au type déclaré.",
+                code="consommable_incompatible",
+            )
+
+        statut_consommable = locked_consommable.statut
+        usage_verifie = _cloturer_installation_active(
+            consommable=locked_consommable,
+            compteur_inv_fin=compteur_inv_fin,
+        )
+
+        if verdict_diagnostic is None:
+            if usage_verifie is None:
+                raise BusinessLogicError(
+                    "Aucun compteur exploitable : le verdict doit être fourni "
+                    "explicitement.",
+                    code="verdict_requis",
+                )
+            verdict_diagnostic = _verdict_automatique(
+                retour=locked,
+                usage_verifie=usage_verifie,
+                statut_consommable=statut_consommable,
+            )
+
+        if verdict_diagnostic == RetourConsommable.VerdictDiagnostic.ERREUR_DOTATION:
+            if statut_consommable == Consommable.Statut.DOTE or statut_consommable == Consommable.Statut.RETOURNE:
+                _change_consommable_statut(
+                    consommable=locked_consommable,
+                    new_statut=Consommable.Statut.EN_STOCK,
+                )
+            elif statut_consommable == Consommable.Statut.INSTALLE:
+                _change_consommable_statut(
+                    consommable=locked_consommable,
+                    new_statut=Consommable.Statut.RETOURNE,
+                )
+        elif statut_consommable in (
+            Consommable.Statut.DOTE,
+            Consommable.Statut.INSTALLE,
+        ):
+            _change_consommable_statut(
+                consommable=locked_consommable,
+                new_statut=Consommable.Statut.RETOURNE,
+            )
+    else:
+        if verdict_diagnostic is None:
+            raise BusinessLogicError(
+                "Le verdict doit être fourni explicitement pour un consommable "
+                "non traçable unitairement.",
+                code="verdict_requis",
+            )
+        if verdict_diagnostic == RetourConsommable.VerdictDiagnostic.ERREUR_DOTATION:
+            adjust_type_consommable_stock(
+                type_consommable_id=locked.type_consommable_id,
+                delta=locked.quantite_retournee,
+            )
+
+    locked.employe_it = employe_it
+    locked.usage_verifie_inv = usage_verifie
+    locked.verdict_diagnostic = verdict_diagnostic
+    locked.commentaire_it = commentaire_it
+    locked.full_clean()
+    locked.save(
+        update_fields=[
+            "employe_it",
+            "usage_verifie_inv",
+            "verdict_diagnostic",
+            "commentaire_it",
+        ]
+    )
+
+    transaction.on_commit(
+        lambda: _invalidate_tracking_caches(
+            departement_ids=(locked.departement_retour_id,)
+        )
+    )
+    return locked
+
+
+def get_installation_active(
+    *, consommable: Consommable
+) -> InstallationConsommable | None:
+    """Retourne l'installation en cours d'un consommable, s'il y en a une."""
+    return InstallationConsommable.objects.filter(
+        consommable=consommable,
+        date_retrait__isnull=True,
+    ).first()

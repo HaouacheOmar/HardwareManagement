@@ -1,0 +1,100 @@
+"""Tâches asynchrones Celery Beat du suivi d'exploitation."""
+
+from __future__ import annotations
+
+import logging
+from collections import defaultdict
+
+from celery import shared_task
+from django.db.models import Count, F, Sum
+from django.utils import timezone
+
+from .models import ReleveCompteur, RetourConsommable
+
+logger = logging.getLogger(__name__)
+
+
+@shared_task
+def generer_rapport_mensuel_compteurs(
+    annee: int | None = None, mois: int | None = None
+) -> list[dict]:
+    """Synthétise la consommation mensuelle par département.
+
+    La consommation est calculée à partir des relevés de compteurs validés sur
+    la période, complétée par le décompte des retours et de leurs verdicts.
+    """
+    aujourd_hui = timezone.localdate()
+    annee = annee or aujourd_hui.year
+    mois = mois or aujourd_hui.month
+
+    rapport: dict[int, dict] = defaultdict(
+        lambda: {
+            "departement_id": None,
+            "departement": None,
+            "consommation_compteurs": 0,
+            "nb_releves": 0,
+            "nb_retours": 0,
+            "retours_par_verdict": {},
+        }
+    )
+
+    releves = (
+        ReleveCompteur.objects.filter(
+            date_fin_periode__year=annee,
+            date_fin_periode__month=mois,
+            investissement__departement_actuel__isnull=False,
+        )
+        .values(
+            "investissement__departement_actuel_id",
+            "investissement__departement_actuel__nom_departement",
+        )
+        .annotate(
+            consommation=Sum(F("compteur_fin") - F("compteur_debut")),
+            nb_releves=Count("id"),
+        )
+    )
+
+    for ligne in releves:
+        departement_id = ligne["investissement__departement_actuel_id"]
+        entree = rapport[departement_id]
+        entree["departement_id"] = departement_id
+        entree["departement"] = ligne[
+            "investissement__departement_actuel__nom_departement"
+        ]
+        entree["consommation_compteurs"] = ligne["consommation"] or 0
+        entree["nb_releves"] = ligne["nb_releves"]
+
+    retours = (
+        RetourConsommable.objects.filter(
+            date_retour__year=annee,
+            date_retour__month=mois,
+        )
+        .values(
+            "departement_retour_id",
+            "departement_retour__nom_departement",
+            "verdict_diagnostic",
+        )
+        .annotate(total=Count("id"))
+    )
+
+    for ligne in retours:
+        departement_id = ligne["departement_retour_id"]
+        entree = rapport[departement_id]
+        entree["departement_id"] = departement_id
+        entree["departement"] = ligne["departement_retour__nom_departement"]
+        entree["nb_retours"] += ligne["total"]
+        verdict = ligne["verdict_diagnostic"] or "EN_ATTENTE"
+        entree["retours_par_verdict"][verdict] = (
+            entree["retours_par_verdict"].get(verdict, 0) + ligne["total"]
+        )
+
+    resultat = sorted(
+        rapport.values(), key=lambda entree: entree["departement"] or ""
+    )
+    logger.info(
+        "Rapport mensuel des compteurs %02d/%s : %s département(s).",
+        mois,
+        annee,
+        len(resultat),
+    )
+    return resultat

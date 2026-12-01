@@ -1,0 +1,452 @@
+"""Tests d'intégration REST du suivi d'exploitation."""
+
+from datetime import date
+
+from django.test import TestCase
+from django.urls import reverse
+from rest_framework.test import APIClient
+
+from apps.catalog.models import (
+    Compatibilite,
+    Consommable,
+    Investissement,
+    TypeConsommable,
+    TypeInvestissement,
+)
+from apps.inventory import services as inventory_services
+from apps.inventory.models import Approvisionnement
+from apps.organization.models import Departement, Employe, Role
+from apps.tracking import services
+from apps.tracking.models import RetourConsommable
+
+STRONG_PASSWORD = "Str0ng-Passw0rd!2026"
+
+
+class TrackingAPITestCase(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.it = Departement.objects.create(
+            nom_departement="Informatique",
+            code_departement="IT",
+            est_service_it=True,
+        )
+        cls.rh = Departement.objects.create(
+            nom_departement="Ressources Humaines",
+            code_departement="RH",
+        )
+        cls.fin = Departement.objects.create(
+            nom_departement="Finance",
+            code_departement="FIN",
+        )
+        cls.gestionnaire = Employe.objects.create_user(
+            email="gestionnaire@example.com",
+            password=STRONG_PASSWORD,
+            nom="Gestion",
+            prenom="Stock",
+            departement=cls.it,
+            role=Role.GESTIONNAIRE_STOCK,
+        )
+        cls.transmetteur = Employe.objects.create_user(
+            email="transmetteur@example.com",
+            password=STRONG_PASSWORD,
+            nom="Trans",
+            prenom="Met",
+            departement=cls.rh,
+            role=Role.EMPLOYE,
+        )
+        cls.employe_rh = Employe.objects.create_user(
+            email="employe.rh@example.com",
+            password=STRONG_PASSWORD,
+            nom="Employe",
+            prenom="Rh",
+            departement=cls.rh,
+            role=Role.EMPLOYE,
+        )
+        cls.employe_fin = Employe.objects.create_user(
+            email="employe.fin@example.com",
+            password=STRONG_PASSWORD,
+            nom="Employe",
+            prenom="Finance",
+            departement=cls.fin,
+            role=Role.EMPLOYE,
+        )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.type_inv = TypeInvestissement.objects.create(
+            designation="Imprimante HP M404",
+            categorie=TypeInvestissement.Categorie.IMPRIMANTE,
+            marque="HP",
+            reference=f"TRK-API-INV-{self._testMethodName}",
+            unite_compteur=TypeInvestissement.UniteCompteur.PAGES,
+        )
+        self.type_cons = TypeConsommable.objects.create(
+            designation="Toner HP 59A",
+            categorie=TypeConsommable.Categorie.TONER,
+            reference=f"TRK-API-CONS-{self._testMethodName}",
+            unite_mesure=TypeConsommable.UniteMesure.UNITE,
+            unite_usage=TypeConsommable.UniteUsage.PAGES,
+            rendement_theorique=3000,
+            est_tracable_unitairement=True,
+        )
+        self.type_papier = TypeConsommable.objects.create(
+            designation="Ramette A4",
+            categorie=TypeConsommable.Categorie.PAPIER,
+            reference=f"TRK-API-PAPIER-{self._testMethodName}",
+            unite_mesure=TypeConsommable.UniteMesure.RAMETTE,
+            est_tracable_unitairement=False,
+        )
+        Compatibilite.objects.create(
+            type_investissement=self.type_inv,
+            type_consommable=self.type_cons,
+        )
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    def _authenticate(self, user=None):
+        self.client.force_authenticate(user=user or self.gestionnaire)
+
+    def _creer_investissement_affecte(
+        self, prefix: str, *, dept: Departement | None = None
+    ) -> Investissement:
+        inventory_services.enregistrer_approvisionnement(
+            operateur_it=self.gestionnaire,
+            type_investissement=self.type_inv,
+            type_mouvement=Approvisionnement.TypeMouvement.STOCKAGE_INITIAL,
+            quantite_ajoutee=1,
+            equipements=[
+                {
+                    "code_inventaire": prefix,
+                    "numero_serie": f"SN-{prefix}",
+                    "date_acquisition": date(2026, 1, 1),
+                }
+            ],
+        )
+        investissement = Investissement.objects.get(code_inventaire=prefix)
+        inventory_services.creer_affectation(
+            operateur_it=self.gestionnaire,
+            dept_source=self.it,
+            dept_destinataire=dept or self.rh,
+            employe_transmetteur=self.transmetteur,
+            investissements=[investissement],
+        )
+        investissement.refresh_from_db()
+        return investissement
+
+    def _creer_toner_dote(
+        self, prefix: str, *, dept: Departement | None = None
+    ) -> Consommable:
+        inventory_services.enregistrer_approvisionnement(
+            operateur_it=self.gestionnaire,
+            type_consommable=self.type_cons,
+            type_mouvement=Approvisionnement.TypeMouvement.STOCKAGE_INITIAL,
+            quantite_ajoutee=1,
+            consommables=[{"code_barre_lot": prefix}],
+        )
+        consommable = Consommable.objects.get(code_barre_lot=prefix)
+        inventory_services.creer_dotation(
+            operateur_it=self.gestionnaire,
+            dept_source=self.it,
+            dept_destinataire=dept or self.rh,
+            employe_transmetteur=self.transmetteur,
+            lignes=[
+                {
+                    "type_consommable": self.type_cons,
+                    "quantite_dotee": 1,
+                    "consommables": [consommable],
+                }
+            ],
+        )
+        consommable.refresh_from_db()
+        return consommable
+
+    def _preparer_installation(
+        self, prefix: str, *, compteur: int = 12400, dept: Departement | None = None
+    ):
+        investissement = self._creer_investissement_affecte(
+            f"{prefix}-INV", dept=dept
+        )
+        consommable = self._creer_toner_dote(f"{prefix}-LOT", dept=dept)
+        installation = services.installer_consommable(
+            operateur_it=self.gestionnaire,
+            consommable=consommable,
+            investissement=investissement,
+            compteur_inv_debut=compteur,
+        )
+        return investissement, consommable, installation
+
+    # ------------------------------------------------------------------
+    # Authentification et permissions
+    # ------------------------------------------------------------------
+
+    def test_les_endpoints_exigent_une_authentification(self):
+        self.assertEqual(
+            self.client.get(reverse("tracking:installation-list-create")).status_code,
+            401,
+        )
+        self.assertEqual(
+            self.client.get(reverse("tracking:releve-compteur-list-create")).status_code,
+            401,
+        )
+        self.assertEqual(
+            self.client.get(reverse("tracking:retour-list-create")).status_code,
+            401,
+        )
+
+    def test_un_employe_ne_peut_pas_installer_de_consommable(self):
+        investissement = self._creer_investissement_affecte("API-PERM-INV")
+        consommable = self._creer_toner_dote("API-PERM-LOT")
+        self._authenticate(self.employe_rh)
+
+        response = self.client.post(
+            reverse("tracking:installation-list-create"),
+            {
+                "consommable_id": consommable.pk,
+                "investissement_id": investissement.pk,
+                "compteur_inv_debut": 100,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    # ------------------------------------------------------------------
+    # Installations
+    # ------------------------------------------------------------------
+
+    def test_installer_un_consommable(self):
+        investissement = self._creer_investissement_affecte("API-INST-INV")
+        consommable = self._creer_toner_dote("API-INST-LOT")
+        self._authenticate()
+
+        response = self.client.post(
+            reverse("tracking:installation-list-create"),
+            {
+                "consommable_id": consommable.pk,
+                "investissement_id": investissement.pk,
+                "compteur_inv_debut": 12400,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(response.data["est_active"])
+        self.assertEqual(response.data["compteur_inv_debut"], 12400)
+        consommable.refresh_from_db()
+        self.assertEqual(consommable.statut, Consommable.Statut.INSTALLE)
+
+    def test_lister_les_installations_paginees(self):
+        _, _, installation = self._preparer_installation("API-LISTE")
+        self._authenticate()
+
+        response = self.client.get(reverse("tracking:installation-list-create"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(response.data["results"][0]["id"], installation.pk)
+
+    def test_consulter_une_installation(self):
+        _, _, installation = self._preparer_installation("API-DETAIL")
+        self._authenticate()
+
+        response = self.client.get(
+            reverse("tracking:installation-detail", kwargs={"pk": installation.pk})
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["id"], installation.pk)
+
+    def test_retirer_un_consommable(self):
+        _, consommable, installation = self._preparer_installation("API-RETRAIT")
+        self._authenticate()
+
+        response = self.client.post(
+            reverse(
+                "tracking:installation-retirer", kwargs={"pk": installation.pk}
+            ),
+            {"compteur_inv_fin": 13000},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data["est_active"])
+        self.assertEqual(response.data["compteur_inv_fin"], 13000)
+        consommable.refresh_from_db()
+        self.assertEqual(consommable.statut, Consommable.Statut.CONSOMME)
+
+    # ------------------------------------------------------------------
+    # Relevés de compteurs
+    # ------------------------------------------------------------------
+
+    def test_enregistrer_un_releve(self):
+        investissement = self._creer_investissement_affecte("API-RELEVE-INV")
+        self._authenticate()
+
+        response = self.client.post(
+            reverse("tracking:releve-compteur-list-create"),
+            {
+                "investissement_id": investissement.pk,
+                "date_debut_periode": "2026-01-01",
+                "date_fin_periode": "2026-01-31",
+                "compteur_debut": 12000,
+                "compteur_fin": 12500,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["consommation"], 500)
+        investissement.refresh_from_db()
+        self.assertEqual(investissement.compteur_actuel, 12500)
+
+    def test_releve_refuse_des_compteurs_incoherents(self):
+        investissement = self._creer_investissement_affecte("API-RELEVE-BAD")
+        self._authenticate()
+
+        response = self.client.post(
+            reverse("tracking:releve-compteur-list-create"),
+            {
+                "investissement_id": investissement.pk,
+                "date_debut_periode": "2026-01-01",
+                "date_fin_periode": "2026-01-31",
+                "compteur_debut": 12500,
+                "compteur_fin": 12000,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("compteur_fin", response.data)
+
+    def test_consulter_un_releve(self):
+        investissement = self._creer_investissement_affecte("API-RELEVE-DETAIL")
+        releve = services.enregistrer_releve_compteur(
+            operateur_it=self.gestionnaire,
+            investissement=investissement,
+            date_debut_periode=date(2026, 1, 1),
+            date_fin_periode=date(2026, 1, 31),
+            compteur_debut=12000,
+            compteur_fin=12500,
+        )
+        self._authenticate()
+
+        response = self.client.get(
+            reverse("tracking:releve-compteur-detail", kwargs={"pk": releve.pk})
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["id"], releve.pk)
+
+    # ------------------------------------------------------------------
+    # Retours et diagnostics
+    # ------------------------------------------------------------------
+
+    def test_declarer_un_retour(self):
+        consommable = self._creer_toner_dote("API-RETOUR-LOT")
+        self._authenticate(self.employe_rh)
+
+        response = self.client.post(
+            reverse("tracking:retour-list-create"),
+            {
+                "type_consommable_id": self.type_cons.pk,
+                "consommable_id": consommable.pk,
+                "quantite_retournee": 1,
+                "motif_retour": "Arrêt prématuré",
+                "usage_declare_dept": 400,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertIsNone(response.data["employe_it"])
+        self.assertFalse(response.data["est_traite"])
+        self.assertEqual(response.data["usage_declare_dept"], 400)
+
+    def test_retour_exige_une_piece_pour_un_consommable_tracable(self):
+        self._authenticate(self.employe_rh)
+
+        response = self.client.post(
+            reverse("tracking:retour-list-create"),
+            {
+                "type_consommable_id": self.type_cons.pk,
+                "quantite_retournee": 1,
+                "motif_retour": "Retour",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("consommable_id", response.data)
+
+    def test_consulter_un_retour(self):
+        consommable = self._creer_toner_dote("API-RETOUR-DETAIL")
+        retour = services.declarer_retour_consommable(
+            declarant=self.employe_rh,
+            type_consommable=self.type_cons,
+            consommable=consommable,
+            quantite_retournee=1,
+            motif_retour="Retour",
+        )
+        self._authenticate(self.employe_rh)
+
+        response = self.client.get(
+            reverse("tracking:retour-detail", kwargs={"pk": retour.pk})
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["id"], retour.pk)
+
+    def test_diagnostiquer_un_retour(self):
+        _, consommable, installation = self._preparer_installation(
+            "API-DIAG", compteur=12400
+        )
+        retour = services.declarer_retour_consommable(
+            declarant=self.employe_rh,
+            type_consommable=self.type_cons,
+            consommable=consommable,
+            quantite_retournee=1,
+            motif_retour="Arrêt prématuré",
+            usage_declare_dept=400,
+        )
+        self._authenticate()
+
+        response = self.client.post(
+            reverse("tracking:retour-diagnostiquer", kwargs={"pk": retour.pk}),
+            {"compteur_inv_fin": 15350},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["usage_verifie_inv"], 2950)
+        self.assertEqual(
+            response.data["verdict_diagnostic"],
+            RetourConsommable.VerdictDiagnostic.ANOMALIE_DEPT,
+        )
+        self.assertTrue(response.data["est_traite"])
+        installation.refresh_from_db()
+        self.assertFalse(installation.est_active)
+
+    def test_un_employe_ne_peut_pas_diagnostiquer(self):
+        consommable = self._creer_toner_dote("API-DIAG-PERM")
+        retour = services.declarer_retour_consommable(
+            declarant=self.employe_rh,
+            type_consommable=self.type_cons,
+            consommable=consommable,
+            quantite_retournee=1,
+            motif_retour="Retour",
+        )
+        self._authenticate(self.employe_rh)
+
+        response = self.client.post(
+            reverse("tracking:retour-diagnostiquer", kwargs={"pk": retour.pk}),
+            {
+                "verdict_diagnostic": (
+                    RetourConsommable.VerdictDiagnostic.ERREUR_DOTATION
+                )
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)

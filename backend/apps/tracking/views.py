@@ -1,35 +1,252 @@
+"""Contrôleurs REST du suivi d'exploitation et de l'audit des retours."""
 
-# Create your views here.
+from __future__ import annotations
+
+from django.http import Http404
+from drf_spectacular.utils import extend_schema
+from rest_framework import status
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.core.pagination import PaginatedResponseMixin
+from apps.organization.permissions import IsActiveEmploye, IsGestionnaireStockIT
 
-class InstallationConsommableListCreateAPIView(APIView):
-    pass
+from . import selectors, services
+from .serializers import (
+    InstallationConsommableCreateSerializer,
+    InstallationConsommableDetailSerializer,
+    ReleveCompteurCreateSerializer,
+    ReleveCompteurDetailSerializer,
+    RetirerConsommableSerializer,
+    RetourConsommableCreateSerializer,
+    RetourConsommableDetailSerializer,
+    RetourDiagnosticSerializer,
+)
+
+
+def _get_or_404(instance, message: str):
+    if instance is None:
+        raise Http404(message)
+    return instance
+
+
+class InstallationConsommableListCreateAPIView(PaginatedResponseMixin, APIView):
+    """Historique des installations et pose d'un consommable."""
+
+    def get_permissions(self):
+        if self.request.method == "POST":
+            return [IsAuthenticated(), IsGestionnaireStockIT()]
+        return [IsAuthenticated()]
+
+    @extend_schema(
+        summary="Lister les installations de consommables",
+        responses={200: InstallationConsommableDetailSerializer(many=True)},
+        tags=["Suivi - Installations"],
+    )
+    def get(self, request):
+        actives_only = request.query_params.get("actives") in ("1", "true", "oui")
+        queryset = selectors.get_installations_for_user(
+            user=request.user,
+            actives_only=actives_only,
+        )
+        return self.paginated_response(
+            queryset, InstallationConsommableDetailSerializer
+        )
+
+    @extend_schema(
+        summary="Installer un consommable sur un équipement",
+        request=InstallationConsommableCreateSerializer,
+        responses={201: InstallationConsommableDetailSerializer},
+        tags=["Suivi - Installations"],
+    )
+    def post(self, request):
+        serializer = InstallationConsommableCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        installation = services.installer_consommable(
+            operateur_it=request.user,
+            **serializer.validated_data,
+        )
+        output = InstallationConsommableDetailSerializer(installation)
+        return Response(output.data, status=status.HTTP_201_CREATED)
 
 
 class InstallationConsommableDetailAPIView(APIView):
-    pass
+    """Consultation d'une installation."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary="Consulter une installation de consommable",
+        responses={200: InstallationConsommableDetailSerializer},
+        tags=["Suivi - Installations"],
+    )
+    def get(self, request, pk: int):
+        installation = _get_or_404(
+            selectors.get_installation_by_id(installation_id=pk, user=request.user),
+            "Installation introuvable.",
+        )
+        return Response(InstallationConsommableDetailSerializer(installation).data)
 
 
 class RetirerConsommableAPIView(APIView):
-    pass
+    """Clôture une installation et retire le consommable de l'équipement."""
+
+    permission_classes = [IsAuthenticated, IsGestionnaireStockIT]
+
+    @extend_schema(
+        summary="Retirer un consommable installé",
+        request=RetirerConsommableSerializer,
+        responses={200: InstallationConsommableDetailSerializer},
+        tags=["Suivi - Installations"],
+    )
+    def post(self, request, pk: int):
+        installation = _get_or_404(
+            selectors.get_installation_by_id(installation_id=pk, user=request.user),
+            "Installation introuvable.",
+        )
+        serializer = RetirerConsommableSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        installation = services.retirer_consommable(
+            operateur_it=request.user,
+            installation=installation,
+            **serializer.validated_data,
+        )
+        output = InstallationConsommableDetailSerializer(installation)
+        return Response(output.data, status=status.HTTP_200_OK)
 
 
-class ReleveCompteurListCreateAPIView(APIView):
-    pass
+class ReleveCompteurListCreateAPIView(PaginatedResponseMixin, APIView):
+    """Historique des relevés de compteurs et saisie d'un relevé."""
+
+    def get_permissions(self):
+        if self.request.method == "POST":
+            return [IsAuthenticated(), IsGestionnaireStockIT()]
+        return [IsAuthenticated()]
+
+    @extend_schema(
+        summary="Lister les relevés de compteurs",
+        responses={200: ReleveCompteurDetailSerializer(many=True)},
+        tags=["Suivi - Relevés"],
+    )
+    def get(self, request):
+        queryset = selectors.get_releves_for_user(user=request.user)
+        return self.paginated_response(queryset, ReleveCompteurDetailSerializer)
+
+    @extend_schema(
+        summary="Enregistrer un relevé périodique de compteur",
+        request=ReleveCompteurCreateSerializer,
+        responses={201: ReleveCompteurDetailSerializer},
+        tags=["Suivi - Relevés"],
+    )
+    def post(self, request):
+        serializer = ReleveCompteurCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        releve = services.enregistrer_releve_compteur(
+            operateur_it=request.user,
+            **serializer.validated_data,
+        )
+        output = ReleveCompteurDetailSerializer(releve)
+        return Response(output.data, status=status.HTTP_201_CREATED)
 
 
 class ReleveCompteurDetailAPIView(APIView):
-    pass
+    """Consultation d'un relevé de compteur."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary="Consulter un relevé de compteur",
+        responses={200: ReleveCompteurDetailSerializer},
+        tags=["Suivi - Relevés"],
+    )
+    def get(self, request, pk: int):
+        releve = _get_or_404(
+            selectors.get_releve_by_id(releve_id=pk, user=request.user),
+            "Relevé de compteur introuvable.",
+        )
+        return Response(ReleveCompteurDetailSerializer(releve).data)
 
 
-class RetourConsommableListCreateAPIView(APIView):
-    pass
+class RetourConsommableListCreateAPIView(PaginatedResponseMixin, APIView):
+    """Dossiers de retour de consommables et déclaration d'un retour."""
+
+    def get_permissions(self):
+        if self.request.method == "POST":
+            return [IsAuthenticated(), IsActiveEmploye()]
+        return [IsAuthenticated()]
+
+    @extend_schema(
+        summary="Lister les retours de consommables",
+        responses={200: RetourConsommableDetailSerializer(many=True)},
+        tags=["Suivi - Retours"],
+    )
+    def get(self, request):
+        queryset = selectors.get_retours_for_user(user=request.user)
+        return self.paginated_response(queryset, RetourConsommableDetailSerializer)
+
+    @extend_schema(
+        summary="Déclarer le retour d'un consommable",
+        request=RetourConsommableCreateSerializer,
+        responses={201: RetourConsommableDetailSerializer},
+        tags=["Suivi - Retours"],
+    )
+    def post(self, request):
+        serializer = RetourConsommableCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        retour = services.declarer_retour_consommable(
+            declarant=request.user,
+            **serializer.validated_data,
+        )
+        output = RetourConsommableDetailSerializer(retour)
+        return Response(output.data, status=status.HTTP_201_CREATED)
 
 
 class RetourConsommableDetailAPIView(APIView):
-    pass
+    """Consultation d'un dossier de retour."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary="Consulter un retour de consommable",
+        responses={200: RetourConsommableDetailSerializer},
+        tags=["Suivi - Retours"],
+    )
+    def get(self, request, pk: int):
+        retour = _get_or_404(
+            selectors.get_retour_by_id(retour_id=pk, user=request.user),
+            "Retour de consommable introuvable.",
+        )
+        return Response(RetourConsommableDetailSerializer(retour).data)
 
 
 class DiagnostiquerRetourAPIView(APIView):
-    pass
+    """Clôt l'audit technique d'un retour et enregistre le verdict IT."""
+
+    permission_classes = [IsAuthenticated, IsGestionnaireStockIT]
+
+    @extend_schema(
+        summary="Diagnostiquer un retour de consommable",
+        request=RetourDiagnosticSerializer,
+        responses={200: RetourConsommableDetailSerializer},
+        tags=["Suivi - Retours"],
+    )
+    def post(self, request, pk: int):
+        retour = _get_or_404(
+            selectors.get_retour_by_id(retour_id=pk, user=request.user),
+            "Retour de consommable introuvable.",
+        )
+        serializer = RetourDiagnosticSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        retour = services.valider_diagnostic_retour(
+            retour=retour,
+            employe_it=request.user,
+            **serializer.validated_data,
+        )
+        output = RetourConsommableDetailSerializer(retour)
+        return Response(output.data, status=status.HTTP_200_OK)
