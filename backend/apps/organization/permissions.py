@@ -31,6 +31,15 @@ class IsAdminIT(BasePermission):
         return _is_active(user) and user.role == Role.ADMIN_IT and _is_it_department(user)
 
 
+class IsITDepartment(BasePermission):
+    """Accès en lecture réservé aux comptes actifs du service informatique."""
+
+    message = "Cette ressource est réservée au service informatique."
+
+    def has_permission(self, request, view) -> bool:
+        return _is_active(request.user) and _is_it_department(request.user)
+
+
 class IsGestionnaireStockIT(BasePermission):
     message = "Action réservée au gestionnaire de stock du service informatique."
 

@@ -15,6 +15,14 @@ class MessageSerializer(serializers.Serializer):
     detail = serializers.CharField()
 
 
+class DepartementSummarySerializer(serializers.ModelSerializer):
+    """Représentation compacte utilisée par les autres domaines (inventory, catalog)."""
+
+    class Meta:
+        model = Departement
+        fields = ("id", "nom_departement", "code_departement", "est_service_it")
+
+
 class DepartementSerializer(serializers.ModelSerializer):
     class Meta:
         model = Departement
@@ -23,6 +31,16 @@ class DepartementSerializer(serializers.ModelSerializer):
 
     def validate_code_departement(self, value: str) -> str:
         return value.strip().upper()
+
+
+class EmployeSummarySerializer(serializers.ModelSerializer):
+    """Identité minimale d'un employé dans les bons de mouvement."""
+
+    nom_complet = serializers.CharField(read_only=True)
+
+    class Meta:
+        model = Employe
+        fields = ("id", "nom", "prenom", "nom_complet", "email", "role")
 
 
 class EmployeProfileSerializer(serializers.ModelSerializer):

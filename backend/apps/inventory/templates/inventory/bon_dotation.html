@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>Bon de dotation DOT-{{ dotation.pk }}</title>
+  <style>
+    body { font-family: Arial, sans-serif; font-size: 12px; color: #1a1a1a; }
+    h1 { font-size: 18px; text-align: center; text-transform: uppercase; }
+    .entete, .pied { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
+    .entete td, .pied td { border: 1px solid #999; padding: 6px; vertical-align: top; }
+    table.lignes { width: 100%; border-collapse: collapse; }
+    table.lignes th, table.lignes td { border: 1px solid #999; padding: 6px; text-align: left; }
+    table.lignes th { background: #eee; }
+    .signatures { margin-top: 48px; width: 100%; }
+    .signatures td { width: 50%; text-align: center; padding-top: 40px; }
+  </style>
+</head>
+<body>
+  <h1>Bon de dotation de consommables</h1>
+  <p style="text-align:center;">N° DOT-{{ dotation.pk }} — {{ dotation.date_dotation|date:"d/m/Y H:i" }}</p>
+
+  <table class="entete">
+    <tr>
+      <td><strong>Service émetteur</strong><br>{{ dotation.dept_source.nom_departement }}</td>
+      <td><strong>Service destinataire</strong><br>{{ dotation.dept_destinataire.nom_departement }}</td>
+    </tr>
+    <tr>
+      <td><strong>Opérateur IT</strong><br>{{ dotation.employe_operateur.nom_complet }}</td>
+      <td><strong>Transmetteur</strong><br>{{ dotation.employe_transmetteur.nom_complet }}</td>
+    </tr>
+  </table>
+
+  <table class="lignes">
+    <thead>
+      <tr>
+        <th>#</th>
+        <th>Désignation</th>
+        <th>Référence</th>
+        <th>Unité de mesure</th>
+        <th>Quantité dotée</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for ligne in dotation.lignes.all %}
+      <tr>
+        <td>{{ forloop.counter }}</td>
+        <td>{{ ligne.type_consommable.designation }}</td>
+        <td>{{ ligne.type_consommable.reference }}</td>
+        <td>{{ ligne.type_consommable.unite_mesure }}</td>
+        <td>{{ ligne.quantite_dotee }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="5">Aucun consommable.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  {% if dotation.attributions.all %}
+  <h2 style="font-size:14px;">Pièces physiques remises</h2>
+  <table class="lignes">
+    <thead>
+      <tr>
+        <th>#</th>
+        <th>Désignation</th>
+        <th>Code-barres / lot</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for attribution in dotation.attributions.all %}
+      <tr>
+        <td>{{ forloop.counter }}</td>
+        <td>{{ attribution.consommable.type_consommable.designation }}</td>
+        <td>{{ attribution.consommable.code_barre_lot|default:"—" }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+
+  {% if dotation.observation %}
+  <p><strong>Observation :</strong> {{ dotation.observation }}</p>
+  {% endif %}
+
+  <table class="signatures">
+    <tr>
+      <td>L'opérateur IT<br><br>____________________</td>
+      <td>Le transmetteur<br><br>____________________</td>
+    </tr>
+  </table>
+</body>
+</html>

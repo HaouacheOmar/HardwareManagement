@@ -1,0 +1,268 @@
+from datetime import date
+
+from django.core.cache import cache
+from django.urls import reverse
+from rest_framework import status
+from rest_framework.test import APITestCase
+
+from apps.catalog.models import (
+    Compatibilite,
+    Consommable,
+    Investissement,
+    TypeConsommable,
+    TypeInvestissement,
+)
+from apps.organization.models import Departement, Employe, Role
+
+
+class CatalogAPITestBase(APITestCase):
+    def setUp(self):
+        cache.clear()
+        self.dept_it = Departement.objects.create(
+            nom_departement="Service IT",
+            code_departement="IT",
+            est_service_it=True,
+        )
+        self.dept_fin = Departement.objects.create(
+            nom_departement="Finance",
+            code_departement="FIN",
+            est_service_it=False,
+        )
+        self.admin_it = Employe.objects.create_user(
+            email="admin.it@example.com",
+            password="Password123!",
+            nom="Admin",
+            prenom="IT",
+            departement=self.dept_it,
+            role=Role.ADMIN_IT,
+        )
+        self.employe_fin = Employe.objects.create_user(
+            email="user.fin@example.com",
+            password="Password123!",
+            nom="User",
+            prenom="Fin",
+            departement=self.dept_fin,
+            role=Role.EMPLOYE,
+        )
+
+
+class TypeInvestissementAPITests(CatalogAPITestBase):
+    def setUp(self):
+        super().setUp()
+        self.type_inv = TypeInvestissement.objects.create(
+            designation="LaserJet M404",
+            categorie=TypeInvestissement.Categorie.IMPRIMANTE,
+            marque="HP",
+            reference="HP-M404",
+            unite_compteur=TypeInvestissement.UniteCompteur.PAGES,
+            seuil_alerte=2,
+        )
+        self.type_cons = TypeConsommable.objects.create(
+            designation="Toner 59A",
+            categorie=TypeConsommable.Categorie.TONER,
+            reference="CF259A",
+            unite_mesure=TypeConsommable.UniteMesure.UNITE,
+        )
+
+    def test_unauthenticated_list_rejected(self):
+        url = reverse("catalog:type-inv-list-create")
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_list_and_create_type_investissement(self):
+        self.client.force_authenticate(user=self.admin_it)
+        url = reverse("catalog:type-inv-list-create")
+
+        get_resp = self.client.get(url)
+        self.assertEqual(get_resp.status_code, status.HTTP_200_OK)
+
+        payload = {
+            "designation": "ThinkPad T14",
+            "categorie": TypeInvestissement.Categorie.PC,
+            "marque": "Lenovo",
+            "reference": "LEN-T14",
+            "unite_compteur": TypeInvestissement.UniteCompteur.AUCUN,
+            "seuil_alerte": 3,
+        }
+        post_resp = self.client.post(url, payload, format="json")
+        self.assertEqual(post_resp.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(
+            TypeInvestissement.objects.filter(reference="LEN-T14").exists()
+        )
+
+    def test_detail_update_type_investissement(self):
+        self.client.force_authenticate(user=self.admin_it)
+        url = reverse("catalog:type-inv-detail", kwargs={"pk": self.type_inv.pk})
+
+        get_resp = self.client.get(url)
+        self.assertEqual(get_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(get_resp.data["reference"], "HP-M404")
+
+        patch_resp = self.client.patch(
+            url, {"designation": "LaserJet M404dn"}, format="json"
+        )
+        self.assertEqual(patch_resp.status_code, status.HTTP_200_OK)
+        self.type_inv.refresh_from_db()
+        self.assertEqual(self.type_inv.designation, "LaserJet M404dn")
+
+    def test_compatibilites_get_and_put(self):
+        self.client.force_authenticate(user=self.admin_it)
+        url = reverse(
+            "catalog:type-inv-compatibilites", kwargs={"pk": self.type_inv.pk}
+        )
+
+        put_resp = self.client.put(
+            url, {"type_consommable_ids": [self.type_cons.pk]}, format="json"
+        )
+        self.assertIn(put_resp.status_code, (status.HTTP_200_OK, status.HTTP_201_CREATED))
+        self.assertTrue(
+            Compatibilite.objects.filter(
+                type_investissement=self.type_inv,
+                type_consommable=self.type_cons,
+            ).exists()
+        )
+
+        get_resp = self.client.get(url)
+        self.assertEqual(get_resp.status_code, status.HTTP_200_OK)
+
+
+class InvestissementAPITests(CatalogAPITestBase):
+    def setUp(self):
+        super().setUp()
+        self.type_inv = TypeInvestissement.objects.create(
+            designation="Latitude 5440",
+            categorie=TypeInvestissement.Categorie.PC,
+            marque="Dell",
+            reference="DELL-5440",
+            quantite_stock_actuelle=1,
+        )
+        self.inv_stock = Investissement.objects.create(
+            type_investissement=self.type_inv,
+            code_inventaire="INV-STOCK-1",
+            date_acquisition=date(2026, 3, 1),
+            statut=Investissement.Statut.EN_STOCK,
+        )
+        self.inv_fin = Investissement.objects.create(
+            type_investissement=self.type_inv,
+            departement_actuel=self.dept_fin,
+            code_inventaire="INV-FIN-1",
+            date_acquisition=date(2026, 3, 2),
+            statut=Investissement.Statut.AFFECTE,
+        )
+
+    def test_list_scoped_for_non_it_user(self):
+        self.client.force_authenticate(user=self.employe_fin)
+        url = reverse("catalog:investissement-list-create")
+        resp = self.client.get(url)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        items = resp.data["results"] if isinstance(resp.data, dict) and "results" in resp.data else resp.data
+        codes = {item["code_inventaire"] for item in items}
+        self.assertEqual(codes, {"INV-FIN-1"})
+
+    def test_create_investissement_as_admin_it(self):
+        self.client.force_authenticate(user=self.admin_it)
+        url = reverse("catalog:investissement-list-create")
+        payload = {
+            "type_investissement_id": self.type_inv.pk,
+            "code_inventaire": "INV-NEW-1",
+            "numero_serie": "SN-NEW-1",
+            "date_acquisition": "2026-03-10",
+        }
+        resp = self.client.post(url, payload, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(
+            Investissement.objects.filter(code_inventaire="INV-NEW-1").exists()
+        )
+
+    def test_detail_and_change_statut_investissement(self):
+        self.client.force_authenticate(user=self.admin_it)
+        detail_url = reverse(
+            "catalog:investissement-detail", kwargs={"pk": self.inv_stock.pk}
+        )
+        self.assertEqual(self.client.get(detail_url).status_code, status.HTTP_200_OK)
+
+        statut_url = reverse(
+            "catalog:investissement-statut", kwargs={"pk": self.inv_stock.pk}
+        )
+        resp = self.client.post(
+            statut_url,
+            {"statut": Investissement.Statut.EN_PANNE},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.inv_stock.refresh_from_db()
+        self.assertEqual(self.inv_stock.statut, Investissement.Statut.EN_PANNE)
+
+
+class TypeConsommableAndConsommableAPITests(CatalogAPITestBase):
+    def setUp(self):
+        super().setUp()
+        self.type_cons = TypeConsommable.objects.create(
+            designation="Toner 59A",
+            categorie=TypeConsommable.Categorie.TONER,
+            reference="CF259A",
+            unite_mesure=TypeConsommable.UniteMesure.UNITE,
+            est_tracable_unitairement=True,
+            quantite_stock_actuelle=1,
+        )
+        self.cons = Consommable.objects.create(
+            type_consommable=self.type_cons,
+            code_barre_lot="CB-100",
+            statut=Consommable.Statut.EN_STOCK,
+        )
+
+    def test_type_consommable_list_create_and_detail(self):
+        self.client.force_authenticate(user=self.admin_it)
+        list_url = reverse("catalog:type-cons-list-create")
+        self.assertEqual(self.client.get(list_url).status_code, status.HTTP_200_OK)
+
+        post_resp = self.client.post(
+            list_url,
+            {
+                "designation": "Papier A4",
+                "categorie": TypeConsommable.Categorie.PAPIER,
+                "reference": "PAP-A4",
+                "unite_mesure": TypeConsommable.UniteMesure.RAMETTE,
+                "est_tracable_unitairement": False,
+                "seuil_alerte": 10,
+            },
+            format="json",
+        )
+        self.assertEqual(post_resp.status_code, status.HTTP_201_CREATED)
+
+        detail_url = reverse(
+            "catalog:type-cons-detail", kwargs={"pk": self.type_cons.pk}
+        )
+        self.assertEqual(self.client.get(detail_url).status_code, status.HTTP_200_OK)
+
+    def test_consommable_list_create_detail_and_statut(self):
+        self.client.force_authenticate(user=self.admin_it)
+        list_url = reverse("catalog:consommable-list-create")
+        self.assertEqual(self.client.get(list_url).status_code, status.HTTP_200_OK)
+
+        post_resp = self.client.post(
+            list_url,
+            {
+                "type_consommable_id": self.type_cons.pk,
+                "code_barre_lot": "CB-101",
+            },
+            format="json",
+        )
+        self.assertEqual(post_resp.status_code, status.HTTP_201_CREATED)
+
+        detail_url = reverse(
+            "catalog:consommable-detail", kwargs={"pk": self.cons.pk}
+        )
+        self.assertEqual(self.client.get(detail_url).status_code, status.HTTP_200_OK)
+
+        statut_url = reverse(
+            "catalog:consommable-statut", kwargs={"pk": self.cons.pk}
+        )
+        statut_resp = self.client.post(
+            statut_url,
+            {"statut": Consommable.Statut.DOTE},
+            format="json",
+        )
+        self.assertEqual(statut_resp.status_code, status.HTTP_200_OK)
+        self.cons.refresh_from_db()
+        self.assertEqual(self.cons.statut, Consommable.Statut.DOTE)

@@ -31,7 +31,6 @@ from .serializers import (
 )
 
 
-
 class LoginAPIView(APIView):
     """Authentifie un employé et dépose les JWT en cookies HttpOnly."""
 
