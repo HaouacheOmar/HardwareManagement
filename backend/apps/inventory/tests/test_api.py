@@ -1,15 +1,16 @@
 """Tests d'intégration REST des mouvements de stock."""
 
-from datetime import date
+from datetime import date, datetime
 from unittest.mock import patch
 
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.catalog.models import Consommable, Investissement, TypeConsommable, TypeInvestissement
 from apps.inventory import services
-from apps.inventory.models import Approvisionnement, Dotation
+from apps.inventory.models import Affectation, Approvisionnement, Dotation
 from apps.organization.models import Departement, Employe, Role
 
 STRONG_PASSWORD = "Str0ng-Passw0rd!2026"
@@ -467,3 +468,118 @@ class InventoryAPITestCase(TestCase):
 
         self.assertEqual(response.status_code, 202)
         delay.assert_called_once_with(dotation_id)
+
+    # ------------------------------------------------------------------
+    # Filtres par plage de dates
+    # ------------------------------------------------------------------
+
+    def test_liste_approvisionnements_filtree_par_dates(self):
+        appro = self._stock_investissements(1, prefix="API-DATE-APPRO")
+        Approvisionnement.objects.filter(pk=appro.pk).update(
+            date_mouvement=timezone.make_aware(datetime(2026, 5, 10, 9, 30))
+        )
+        self._authenticate()
+        url = reverse("inventory:approvisionnement-list-create")
+
+        dans_la_plage = self.client.get(
+            url, {"date_debut": "2026-05-10", "date_fin": "2026-05-10"}
+        )
+        hors_plage = self.client.get(url, {"date_debut": "2026-05-11"})
+
+        self.assertEqual(dans_la_plage.status_code, 200)
+        self.assertEqual(dans_la_plage.data["count"], 1)
+        self.assertEqual(hors_plage.data["count"], 0)
+
+    def test_liste_affectations_filtree_par_dates(self):
+        payload = self._affectation_payload(prefix="API-DATE-AFF")
+        self._authenticate()
+        created = self.client.post(
+            reverse("inventory:affectation-list-create"), payload, format="json"
+        )
+        Affectation.objects.filter(pk=created.data["id"]).update(
+            date_affectation=timezone.make_aware(datetime(2026, 5, 12, 8, 0))
+        )
+        url = reverse("inventory:affectation-list-create")
+
+        dans_la_plage = self.client.get(
+            url, {"date_debut": "2026-05-12", "date_fin": "2026-05-12"}
+        )
+        hors_plage = self.client.get(url, {"date_fin": "2026-05-11"})
+
+        self.assertEqual(dans_la_plage.status_code, 200)
+        self.assertEqual(dans_la_plage.data["count"], 1)
+        self.assertEqual(hors_plage.data["count"], 0)
+
+    def test_liste_dotations_filtree_par_dates(self):
+        payload = self._dotation_payload(quantite=1, prefix="API-DATE-DOT")
+        self._authenticate()
+        created = self.client.post(
+            reverse("inventory:dotation-list-create"), payload, format="json"
+        )
+        Dotation.objects.filter(pk=created.data["id"]).update(
+            date_dotation=timezone.make_aware(datetime(2026, 5, 14, 10, 0))
+        )
+        url = reverse("inventory:dotation-list-create")
+
+        dans_la_plage = self.client.get(
+            url, {"date_debut": "2026-05-14", "date_fin": "2026-05-14"}
+        )
+        hors_plage = self.client.get(url, {"date_debut": "2026-05-15"})
+
+        self.assertEqual(dans_la_plage.status_code, 200)
+        self.assertEqual(dans_la_plage.data["count"], 1)
+        self.assertEqual(hors_plage.data["count"], 0)
+
+    def test_filtre_date_invalide_renvoie_400(self):
+        self._authenticate()
+        url = reverse("inventory:approvisionnement-list-create")
+
+        format_invalide = self.client.get(url, {"date_debut": "10/05/2026"})
+        periode_inversee = self.client.get(
+            url, {"date_debut": "2026-05-12", "date_fin": "2026-05-01"}
+        )
+
+        self.assertEqual(format_invalide.status_code, 400)
+        self.assertEqual(format_invalide.data["code"], "date_invalide")
+        self.assertEqual(periode_inversee.status_code, 400)
+        self.assertEqual(periode_inversee.data["code"], "periode_invalide")
+
+    def test_liste_affectations_filtree_par_departement(self):
+        payload = self._affectation_payload(prefix="API-DEPT-AFF")
+        self._authenticate()
+        self.client.post(
+            reverse("inventory:affectation-list-create"), payload, format="json"
+        )
+        url = reverse("inventory:affectation-list-create")
+
+        beneficiaire = self.client.get(url, {"departement_id": self.rh.pk})
+        autre = self.client.get(url, {"departement_id": self.fin.pk})
+
+        self.assertEqual(beneficiaire.status_code, 200)
+        self.assertEqual(beneficiaire.data["count"], 1)
+        self.assertEqual(autre.data["count"], 0)
+
+    def test_liste_dotations_filtree_par_departement(self):
+        payload = self._dotation_payload(quantite=1, prefix="API-DEPT-DOT")
+        self._authenticate()
+        self.client.post(
+            reverse("inventory:dotation-list-create"), payload, format="json"
+        )
+        url = reverse("inventory:dotation-list-create")
+
+        beneficiaire = self.client.get(url, {"departement_id": self.rh.pk})
+        autre = self.client.get(url, {"departement_id": self.fin.pk})
+
+        self.assertEqual(beneficiaire.status_code, 200)
+        self.assertEqual(beneficiaire.data["count"], 1)
+        self.assertEqual(autre.data["count"], 0)
+
+    def test_filtre_departement_invalide_renvoie_400(self):
+        self._authenticate()
+
+        response = self.client.get(
+            reverse("inventory:affectation-list-create"),
+            {"departement_id": "rh"},
+        )
+
+        self.assertEqual(response.status_code, 400)

@@ -26,7 +26,7 @@ from apps.core.exceptions import (
     ServiceITRequisError,
     TransitionStatutInvalideError,
 )
-from apps.organization.models import Employe
+from apps.organization.models import Employe, Role
 
 from .models import InstallationConsommable, ReleveCompteur, RetourConsommable
 
@@ -45,6 +45,36 @@ def _assert_it_operator(operateur_it: Employe) -> None:
     ):
         raise ServiceITRequisError(
             "L'opérateur doit être un compte actif du service informatique."
+        )
+
+
+def _assert_operateur_peut_agir(
+    operateur: Employe, *, departement_id: int | None
+) -> None:
+    """Autorise le gestionnaire de stock IT, ou un employé sur son département.
+
+    Le service informatique conserve l'exclusivité des opérations de stock ;
+    un employé ne peut agir que sur les actifs de son propre département.
+    """
+    if not getattr(operateur, "est_actif", False):
+        raise ServiceITRequisError(
+            "L'opérateur doit être un compte employé actif."
+        )
+
+    departement = getattr(operateur, "departement", None)
+    if departement and departement.est_service_it:
+        if operateur.role != Role.GESTIONNAIRE_STOCK:
+            raise ServiceITRequisError(
+                "Cette action est réservée au gestionnaire de stock du service "
+                "informatique."
+            )
+        return
+
+    if departement_id is None or operateur.departement_id != departement_id:
+        raise BusinessLogicError(
+            "Vous ne pouvez agir que sur les équipements et consommables de "
+            "votre département.",
+            code="departement_incompatible",
         )
 
 
@@ -105,10 +135,9 @@ def installer_consommable(
 
     Vérifie la compatibilité catalogue, l'appartenance du consommable et de
     l'équipement au même département, puis bascule la pièce au statut
-    ``INSTALLE``.
+    ``INSTALLE``. L'opérateur est le gestionnaire de stock IT ou un employé du
+    département détenteur.
     """
-    _assert_it_operator(operateur_it)
-
     if compteur_inv_debut is None or compteur_inv_debut < 0:
         raise BusinessLogicError(
             "Le compteur de début doit être positif ou nul.",
@@ -153,6 +182,11 @@ def installer_consommable(
             "Le consommable et l'équipement doivent appartenir au même département.",
             code="departement_incompatible",
         )
+
+    _assert_operateur_peut_agir(
+        operateur_it,
+        departement_id=locked_investissement.departement_actuel_id,
+    )
 
     compatible = locked_investissement.type_investissement.compatibilites.filter(
         type_consommable_id=locked_consommable.type_consommable_id
@@ -260,9 +294,11 @@ def enregistrer_releve_compteur(
     compteur_debut: int,
     compteur_fin: int,
 ) -> ReleveCompteur:
-    """Enregistre un relevé périodique et met à jour le compteur de l'équipement."""
-    _assert_it_operator(operateur_it)
+    """Enregistre un relevé périodique et met à jour le compteur de l'équipement.
 
+    L'opérateur est le gestionnaire de stock IT ou un employé du département
+    auquel l'équipement est affecté.
+    """
     if date_debut_periode is None or date_fin_periode is None:
         raise BusinessLogicError(
             "Les dates de début et de fin de période sont obligatoires.",
@@ -286,6 +322,10 @@ def enregistrer_releve_compteur(
         )
 
     locked = Investissement.objects.select_for_update().get(pk=investissement.pk)
+
+    _assert_operateur_peut_agir(
+        operateur_it, departement_id=locked.departement_actuel_id
+    )
 
     if (
         locked.compteur_actuel is not None

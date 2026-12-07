@@ -7,6 +7,7 @@ from .views import (
     InvestissementChangeStatutAPIView,
     InvestissementDetailAPIView,
     InvestissementListCreateAPIView,
+    InvestissementNextCodeAPIView,
     TypeConsommableDetailAPIView,
     TypeConsommableListCreateAPIView,
     TypeInvestissementCompatibiliteAPIView,
@@ -28,6 +29,7 @@ urlpatterns = [
 
     # Physical Investments (Serialized Hardware)
     path("investissements/", InvestissementListCreateAPIView.as_view(), name="investissement-list-create"),
+    path("investissements/next-code/", InvestissementNextCodeAPIView.as_view(), name="investissement-next-code"),
     path("investissements/<int:pk>/", InvestissementDetailAPIView.as_view(), name="investissement-detail"),
     path("investissements/<int:pk>/statut/", InvestissementChangeStatutAPIView.as_view(), name="investissement-statut"),
 

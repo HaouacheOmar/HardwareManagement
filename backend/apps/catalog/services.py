@@ -1,9 +1,13 @@
+import re
 from collections.abc import Iterable
+from datetime import date, datetime
 from typing import Any
 
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.utils import timezone
+from django.utils.dateparse import parse_date
 
 from apps.catalog.models import (
     Compatibilite,
@@ -84,6 +88,66 @@ def _normalize_optional_code(value: str | None) -> str | None:
         return None
     stripped = value.strip()
     return stripped or None
+
+
+CODE_INVENTAIRE_PREFIX = "INV"
+CODE_INVENTAIRE_COUNTER_DIGITS = 4
+_MODEL_SUFFIX_MAX_LENGTH = 40
+
+
+def _model_code_suffix(reference: str) -> str:
+    """Déduit un suffixe lisible du modèle à partir de sa référence constructeur.
+
+    La marque (premier segment de la référence) est retirée quand elle existe :
+    ``HP-M404DN`` donne ``M404DN`` et ``HP-PB450-G10`` donne ``PB450-G10``.
+    """
+    cleaned = re.sub(r"[^A-Za-z0-9]+", "-", reference or "").strip("-").upper()
+    parts = [part for part in cleaned.split("-") if part]
+    if not parts:
+        return "MODEL"
+    suffix = "-".join(parts[1:]) if len(parts) > 1 else parts[0]
+    return suffix[:_MODEL_SUFFIX_MAX_LENGTH].strip("-") or "MODEL"
+
+
+def _acquisition_year(date_acquisition: Any) -> int:
+    """Retourne l'année d'acquisition, ou l'année courante si elle est absente."""
+    if isinstance(date_acquisition, datetime):
+        return date_acquisition.year
+    if isinstance(date_acquisition, date):
+        return date_acquisition.year
+    if date_acquisition:
+        parsed = parse_date(str(date_acquisition))
+        if parsed is not None:
+            return parsed.year
+    return timezone.localdate().year
+
+
+def generate_code_inventaire(
+    *,
+    type_investissement: TypeInvestissement,
+    date_acquisition: Any = None,
+) -> str:
+    """Génère le prochain code d'inventaire ``INV-ANNEE-SUFFIXE-MODELE-NNNN``.
+
+    Le compteur repart à 1 par couple (année, modèle) et suit le plus grand
+    numéro déjà utilisé afin de rester stable en cas de suppression.
+    """
+    annee = _acquisition_year(date_acquisition)
+    prefix = (
+        f"{CODE_INVENTAIRE_PREFIX}-{annee}-"
+        f"{_model_code_suffix(type_investissement.reference)}-"
+    )
+    pattern = re.compile(rf"^{re.escape(prefix)}(\d+)$")
+    max_counter = 0
+    existing_codes = Investissement.objects.filter(
+        code_inventaire__startswith=prefix
+    ).values_list("code_inventaire", flat=True)
+    for code in existing_codes:
+        match = pattern.match(code)
+        if match is not None:
+            max_counter = max(max_counter, int(match.group(1)))
+    counter = str(max_counter + 1).zfill(CODE_INVENTAIRE_COUNTER_DIGITS)
+    return f"{prefix}{counter}"
 
 
 def _validate_non_negative(value: int | None, field_label: str) -> None:
@@ -340,16 +404,23 @@ def adjust_type_consommable_stock(
 def create_investissement(
     *,
     type_investissement: TypeInvestissement,
-    code_inventaire: str,
     date_acquisition: Any,
+    code_inventaire: str | None = None,
     numero_serie: str | None = None,
     departement_actuel: Departement | None = None,
     compteur_actuel: int | None = None,
 ) -> Investissement:
-    """Enregistre un nouvel équipement physique et met à jour le stock si en magasin IT."""
+    """Enregistre un nouvel équipement physique et met à jour le stock si en magasin IT.
+
+    Le code d'inventaire est généré automatiquement lorsqu'il n'est pas fourni.
+    """
     _validate_non_negative(compteur_actuel, "Le compteur actuel")
     locked_type = TypeInvestissement.objects.select_for_update().get(
         pk=type_investissement.pk
+    )
+    resolved_code = _normalize_optional_code(code_inventaire) or generate_code_inventaire(
+        type_investissement=locked_type,
+        date_acquisition=date_acquisition,
     )
 
     statut = (
@@ -360,7 +431,7 @@ def create_investissement(
     inv = Investissement(
         type_investissement=locked_type,
         departement_actuel=departement_actuel,
-        code_inventaire=code_inventaire,
+        code_inventaire=resolved_code,
         numero_serie=_normalize_optional_code(numero_serie),
         date_acquisition=date_acquisition,
         statut=statut,

@@ -274,17 +274,36 @@ class TrackingServiceTestCase(TestCase):
 
         self.assertEqual(ctx.exception.code, "compteur_incoherent")
 
-    def test_installer_exige_un_operateur_it(self):
-        investissement = self._creer_investissement_affecte("INST-NON-IT-INV")
-        consommable = self._creer_toner_dote("INST-NON-IT-LOT")
+    def test_installer_par_un_employe_de_son_departement(self):
+        investissement = self._creer_investissement_affecte("INST-RH-EMP-INV")
+        consommable = self._creer_toner_dote("INST-RH-EMP-LOT")
 
-        with self.assertRaises(ServiceITRequisError):
+        installation = services.installer_consommable(
+            operateur_it=self.employe_rh,
+            consommable=consommable,
+            investissement=investissement,
+            compteur_inv_debut=100,
+        )
+
+        self.assertTrue(installation.est_active)
+        consommable.refresh_from_db()
+        self.assertEqual(consommable.statut, Consommable.Statut.INSTALLE)
+
+    def test_installer_refuse_un_employe_d_un_autre_departement(self):
+        investissement = self._creer_investissement_affecte(
+            "INST-FIN-EMP-INV", dept=self.fin
+        )
+        consommable = self._creer_toner_dote("INST-FIN-EMP-LOT", dept=self.fin)
+
+        with self.assertRaises(BusinessLogicError) as ctx:
             services.installer_consommable(
                 operateur_it=self.employe_rh,
                 consommable=consommable,
                 investissement=investissement,
                 compteur_inv_debut=100,
             )
+
+        self.assertEqual(ctx.exception.code, "departement_incompatible")
 
     # ------------------------------------------------------------------
     # Retraits
@@ -385,10 +404,26 @@ class TrackingServiceTestCase(TestCase):
 
         self.assertEqual(ctx.exception.code, "compteur_incoherent")
 
-    def test_releve_exige_un_operateur_it(self):
-        investissement = self._creer_investissement_affecte("RELEVE-NON-IT")
+    def test_releve_par_un_employe_sur_son_departement(self):
+        investissement = self._creer_investissement_affecte("RELEVE-RH-EMP")
 
-        with self.assertRaises(ServiceITRequisError):
+        releve = services.enregistrer_releve_compteur(
+            operateur_it=self.employe_rh,
+            investissement=investissement,
+            date_debut_periode=date(2026, 1, 1),
+            date_fin_periode=date(2026, 1, 31),
+            compteur_debut=12000,
+            compteur_fin=12500,
+        )
+
+        self.assertEqual(releve.consommation, 500)
+
+    def test_releve_refuse_un_employe_d_un_autre_departement(self):
+        investissement = self._creer_investissement_affecte(
+            "RELEVE-FIN-EMP", dept=self.fin
+        )
+
+        with self.assertRaises(BusinessLogicError) as ctx:
             services.enregistrer_releve_compteur(
                 operateur_it=self.employe_rh,
                 investissement=investissement,
@@ -397,6 +432,8 @@ class TrackingServiceTestCase(TestCase):
                 compteur_debut=12000,
                 compteur_fin=12500,
             )
+
+        self.assertEqual(ctx.exception.code, "departement_incompatible")
 
     # ------------------------------------------------------------------
     # Retours

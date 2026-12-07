@@ -111,9 +111,14 @@ class RefreshTokenAPIView(APIView):
 
 
 class LogoutAPIView(APIView):
-    """Blackliste le refresh token et supprime les cookies d'authentification."""
+    """Blackliste le refresh token et supprime les cookies d'authentification.
 
-    permission_classes = [IsAuthenticated]
+    L'accès reste ouvert : la déconnexion doit aboutir même si le jeton
+    d'accès est expiré ou déjà invalide, sinon le refresh token subsisterait
+    et l'utilisateur serait reconnecté silencieusement à la visite suivante.
+    """
+
+    permission_classes = [AllowAny]
 
     @extend_schema(
         summary="Déconnexion et suppression des cookies",

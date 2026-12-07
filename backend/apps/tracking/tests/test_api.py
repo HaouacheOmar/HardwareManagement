@@ -1,9 +1,10 @@
 """Tests d'intégration REST du suivi d'exploitation."""
 
-from datetime import date
+from datetime import date, datetime
 
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.catalog.models import (
@@ -17,7 +18,11 @@ from apps.inventory import services as inventory_services
 from apps.inventory.models import Approvisionnement
 from apps.organization.models import Departement, Employe, Role
 from apps.tracking import services
-from apps.tracking.models import RetourConsommable
+from apps.tracking.models import (
+    InstallationConsommable,
+    ReleveCompteur,
+    RetourConsommable,
+)
 
 STRONG_PASSWORD = "Str0ng-Passw0rd!2026"
 
@@ -195,7 +200,7 @@ class TrackingAPITestCase(TestCase):
             401,
         )
 
-    def test_un_employe_ne_peut_pas_installer_de_consommable(self):
+    def test_un_employe_peut_installer_pour_son_departement(self):
         investissement = self._creer_investissement_affecte("API-PERM-INV")
         consommable = self._creer_toner_dote("API-PERM-LOT")
         self._authenticate(self.employe_rh)
@@ -210,7 +215,48 @@ class TrackingAPITestCase(TestCase):
             format="json",
         )
 
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 201)
+        consommable.refresh_from_db()
+        self.assertEqual(consommable.statut, Consommable.Statut.INSTALLE)
+
+    def test_un_employe_ne_peut_pas_installer_pour_un_autre_departement(self):
+        investissement = self._creer_investissement_affecte(
+            "API-PERM-FIN-INV", dept=self.fin
+        )
+        consommable = self._creer_toner_dote("API-PERM-FIN-LOT", dept=self.fin)
+        self._authenticate(self.employe_rh)
+
+        response = self.client.post(
+            reverse("tracking:installation-list-create"),
+            {
+                "consommable_id": consommable.pk,
+                "investissement_id": investissement.pk,
+                "compteur_inv_debut": 100,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data["code"], "departement_incompatible")
+
+    def test_liste_des_consommables_limitee_au_departement(self):
+        consommable_rh = self._creer_toner_dote("API-CONS-RH")
+        consommable_fin = self._creer_toner_dote("API-CONS-FIN", dept=self.fin)
+
+        self._authenticate(self.employe_rh)
+        response = self.client.get(reverse("catalog:consommable-list-create"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            {item["id"] for item in response.data}, {consommable_rh.pk}
+        )
+
+        self._authenticate(self.gestionnaire)
+        response = self.client.get(reverse("catalog:consommable-list-create"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            {item["id"] for item in response.data},
+            {consommable_rh.pk, consommable_fin.pk},
+        )
 
     # ------------------------------------------------------------------
     # Installations
@@ -300,6 +346,46 @@ class TrackingAPITestCase(TestCase):
         self.assertEqual(response.data["consommation"], 500)
         investissement.refresh_from_db()
         self.assertEqual(investissement.compteur_actuel, 12500)
+
+    def test_un_employe_peut_enregistrer_un_releve_pour_son_departement(self):
+        investissement = self._creer_investissement_affecte("API-RELEVE-EMP")
+        self._authenticate(self.employe_rh)
+
+        response = self.client.post(
+            reverse("tracking:releve-compteur-list-create"),
+            {
+                "investissement_id": investissement.pk,
+                "date_debut_periode": "2026-01-01",
+                "date_fin_periode": "2026-01-31",
+                "compteur_debut": 12000,
+                "compteur_fin": 12500,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["consommation"], 500)
+
+    def test_un_employe_ne_peut_pas_relever_un_autre_departement(self):
+        investissement = self._creer_investissement_affecte(
+            "API-RELEVE-FIN", dept=self.fin
+        )
+        self._authenticate(self.employe_rh)
+
+        response = self.client.post(
+            reverse("tracking:releve-compteur-list-create"),
+            {
+                "investissement_id": investissement.pk,
+                "date_debut_periode": "2026-01-01",
+                "date_fin_periode": "2026-01-31",
+                "compteur_debut": 12000,
+                "compteur_fin": 12500,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data["code"], "departement_incompatible")
 
     def test_releve_refuse_des_compteurs_incoherents(self):
         investissement = self._creer_investissement_affecte("API-RELEVE-BAD")
@@ -450,3 +536,72 @@ class TrackingAPITestCase(TestCase):
         )
 
         self.assertEqual(response.status_code, 403)
+
+    # ------------------------------------------------------------------
+    # Filtres par plage de dates
+    # ------------------------------------------------------------------
+
+    def test_liste_installations_filtree_par_dates(self):
+        _, _, installation = self._preparer_installation("API-DATE-INST")
+        InstallationConsommable.objects.filter(pk=installation.pk).update(
+            date_installation=timezone.make_aware(datetime(2026, 5, 10, 9, 0))
+        )
+        self._authenticate()
+        url = reverse("tracking:installation-list-create")
+
+        dans_la_plage = self.client.get(
+            url, {"date_debut": "2026-05-10", "date_fin": "2026-05-10"}
+        )
+        hors_plage = self.client.get(url, {"date_debut": "2026-05-11"})
+
+        self.assertEqual(dans_la_plage.status_code, 200)
+        self.assertEqual(dans_la_plage.data["count"], 1)
+        self.assertEqual(hors_plage.data["count"], 0)
+
+    def test_liste_releves_filtree_par_chevauchement_de_periode(self):
+        investissement = self._creer_investissement_affecte("API-DATE-REL")
+        releve = services.enregistrer_releve_compteur(
+            operateur_it=self.gestionnaire,
+            investissement=investissement,
+            date_debut_periode=date(2026, 5, 1),
+            date_fin_periode=date(2026, 5, 31),
+            compteur_debut=0,
+            compteur_fin=500,
+        )
+        ReleveCompteur.objects.filter(pk=releve.pk).update(
+            date_debut_periode=date(2026, 5, 1),
+            date_fin_periode=date(2026, 5, 31),
+        )
+        self._authenticate()
+        url = reverse("tracking:releve-compteur-list-create")
+
+        chevauchement = self.client.get(
+            url, {"date_debut": "2026-05-10", "date_fin": "2026-05-20"}
+        )
+        hors_plage = self.client.get(url, {"date_debut": "2026-06-01"})
+
+        self.assertEqual(chevauchement.status_code, 200)
+        self.assertEqual(chevauchement.data["count"], 1)
+        self.assertEqual(hors_plage.data["count"], 0)
+
+    def test_liste_retours_filtree_par_dates(self):
+        retour = services.declarer_retour_consommable(
+            declarant=self.employe_rh,
+            type_consommable=self.type_papier,
+            quantite_retournee=2,
+            motif_retour="Ramettes abîmées",
+        )
+        RetourConsommable.objects.filter(pk=retour.pk).update(
+            date_retour=timezone.make_aware(datetime(2026, 5, 15, 14, 0))
+        )
+        self._authenticate()
+        url = reverse("tracking:retour-list-create")
+
+        dans_la_plage = self.client.get(
+            url, {"date_debut": "2026-05-15", "date_fin": "2026-05-15"}
+        )
+        hors_plage = self.client.get(url, {"date_fin": "2026-05-14"})
+
+        self.assertEqual(dans_la_plage.status_code, 200)
+        self.assertEqual(dans_la_plage.data["count"], 1)
+        self.assertEqual(hors_plage.data["count"], 0)

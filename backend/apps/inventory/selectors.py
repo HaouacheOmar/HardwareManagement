@@ -7,9 +7,12 @@ il est émetteur ou destinataire.
 
 from __future__ import annotations
 
+from datetime import date
+
 from django.db.models import Prefetch, Q, QuerySet
 
 from apps.catalog.models import Consommable, Investissement
+from apps.core.date_filters import filter_by_date_range
 from apps.organization.models import Employe
 
 from .models import (
@@ -28,20 +31,23 @@ def _is_it_department(user: Employe) -> bool:
 
 
 def _visible_departments_filter(user: Employe) -> Q:
-    """Clause de visibilité : IT = tout, sinon émetteur ou destinataire."""
+    """Clause de visibilité : IT = tout, sinon uniquement le département bénéficiaire.
+
+    Les mouvements sont émis par le service IT : un département ne voit donc que
+    les bons dont il est destinataire (équipements affectés / consommables dotés).
+    """
     if _is_it_department(user):
         return Q()
-    return Q(dept_source_id=user.departement_id) | Q(
-        dept_destinataire_id=user.departement_id
-    )
+    return Q(dept_destinataire_id=user.departement_id)
 
 
-# ---------------------------------------------------------------------------
-# Approvisionnements
-# ---------------------------------------------------------------------------
 
-
-def get_approvisionnements_for_user(*, user: Employe) -> QuerySet[Approvisionnement]:
+def get_approvisionnements_for_user(
+    *,
+    user: Employe,
+    date_debut: date | None = None,
+    date_fin: date | None = None,
+) -> QuerySet[Approvisionnement]:
     """Historique des entrées en stock, réservé au service informatique."""
     qs = Approvisionnement.objects.select_related(
         "employe_operateur",
@@ -51,7 +57,7 @@ def get_approvisionnements_for_user(*, user: Employe) -> QuerySet[Approvisionnem
 
     if not _is_it_department(user):
         return qs.none()
-    return qs
+    return filter_by_date_range(qs, "date_mouvement", date_debut, date_fin)
 
 
 def get_approvisionnement_by_id(
@@ -61,10 +67,6 @@ def get_approvisionnement_by_id(
         pk=approvisionnement_id
     ).first()
 
-
-# ---------------------------------------------------------------------------
-# Affectations
-# ---------------------------------------------------------------------------
 
 
 def _lignes_affectation_queryset() -> QuerySet[LigneAffectation]:
@@ -85,12 +87,25 @@ def _base_affectation_queryset() -> QuerySet[Affectation]:
     )
 
 
-def get_affectations_for_user(*, user: Employe) -> QuerySet[Affectation]:
-    """Bons d'affectation visibles par l'utilisateur, sans requête N+1."""
-    return (
-        _base_affectation_queryset()
-        .filter(_visible_departments_filter(user))
-        .order_by("-date_affectation", "-id")
+def get_affectations_for_user(
+    *,
+    user: Employe,
+    date_debut: date | None = None,
+    date_fin: date | None = None,
+    departement_id: int | None = None,
+) -> QuerySet[Affectation]:
+    """Bons d'affectation visibles par l'utilisateur, sans requête N+1.
+
+    ``departement_id`` filtre sur le département bénéficiaire (destinataire).
+    """
+    qs = _base_affectation_queryset().filter(_visible_departments_filter(user))
+    if departement_id is not None:
+        qs = qs.filter(dept_destinataire_id=departement_id)
+    return filter_by_date_range(
+        qs.order_by("-date_affectation", "-id"),
+        "date_affectation",
+        date_debut,
+        date_fin,
     )
 
 
@@ -100,9 +115,6 @@ def get_affectation_by_id(
     return get_affectations_for_user(user=user).filter(pk=affectation_id).first()
 
 
-# ---------------------------------------------------------------------------
-# Dotations
-# ---------------------------------------------------------------------------
 
 
 def _lignes_dotation_queryset() -> QuerySet[LigneDotation]:
@@ -127,22 +139,31 @@ def _base_dotation_queryset() -> QuerySet[Dotation]:
     )
 
 
-def get_dotations_for_user(*, user: Employe) -> QuerySet[Dotation]:
-    """Bons de dotation visibles par l'utilisateur, sans requête N+1."""
-    return (
-        _base_dotation_queryset()
-        .filter(_visible_departments_filter(user))
-        .order_by("-date_dotation", "-id")
+def get_dotations_for_user(
+    *,
+    user: Employe,
+    date_debut: date | None = None,
+    date_fin: date | None = None,
+    departement_id: int | None = None,
+) -> QuerySet[Dotation]:
+    """Bons de dotation visibles par l'utilisateur, sans requête N+1.
+
+    ``departement_id`` filtre sur le département bénéficiaire (destinataire).
+    """
+    qs = _base_dotation_queryset().filter(_visible_departments_filter(user))
+    if departement_id is not None:
+        qs = qs.filter(dept_destinataire_id=departement_id)
+    return filter_by_date_range(
+        qs.order_by("-date_dotation", "-id"),
+        "date_dotation",
+        date_debut,
+        date_fin,
     )
 
 
 def get_dotation_by_id(*, dotation_id: int, user: Employe) -> Dotation | None:
     return get_dotations_for_user(user=user).filter(pk=dotation_id).first()
 
-
-# ---------------------------------------------------------------------------
-# Stock disponible pour la préparation d'un mouvement
-# ---------------------------------------------------------------------------
 
 
 def list_investissements_disponibles(

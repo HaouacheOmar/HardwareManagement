@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from django.http import Http404
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.core.date_filters import parse_date_range
 from apps.core.pagination import PaginatedResponseMixin
 from apps.organization.permissions import IsActiveEmploye, IsGestionnaireStockIT
 
@@ -25,6 +26,22 @@ from .serializers import (
 )
 
 
+DATE_RANGE_PARAMETERS = [
+    OpenApiParameter(
+        name="date_debut",
+        type=str,
+        required=False,
+        description="Borne inférieure inclusive (AAAA-MM-JJ).",
+    ),
+    OpenApiParameter(
+        name="date_fin",
+        type=str,
+        required=False,
+        description="Borne supérieure inclusive (AAAA-MM-JJ).",
+    ),
+]
+
+
 def _get_or_404(instance, message: str):
     if instance is None:
         raise Http404(message)
@@ -36,19 +53,23 @@ class InstallationConsommableListCreateAPIView(PaginatedResponseMixin, APIView):
 
     def get_permissions(self):
         if self.request.method == "POST":
-            return [IsAuthenticated(), IsGestionnaireStockIT()]
+            return [IsAuthenticated(), IsActiveEmploye()]
         return [IsAuthenticated()]
 
     @extend_schema(
         summary="Lister les installations de consommables",
+        parameters=DATE_RANGE_PARAMETERS,
         responses={200: InstallationConsommableDetailSerializer(many=True)},
         tags=["Suivi - Installations"],
     )
     def get(self, request):
         actives_only = request.query_params.get("actives") in ("1", "true", "oui")
+        date_debut, date_fin = parse_date_range(request.query_params)
         queryset = selectors.get_installations_for_user(
             user=request.user,
             actives_only=actives_only,
+            date_debut=date_debut,
+            date_fin=date_fin,
         )
         return self.paginated_response(
             queryset, InstallationConsommableDetailSerializer
@@ -123,16 +144,22 @@ class ReleveCompteurListCreateAPIView(PaginatedResponseMixin, APIView):
 
     def get_permissions(self):
         if self.request.method == "POST":
-            return [IsAuthenticated(), IsGestionnaireStockIT()]
+            return [IsAuthenticated(), IsActiveEmploye()]
         return [IsAuthenticated()]
 
     @extend_schema(
         summary="Lister les relevés de compteurs",
+        parameters=DATE_RANGE_PARAMETERS,
         responses={200: ReleveCompteurDetailSerializer(many=True)},
         tags=["Suivi - Relevés"],
     )
     def get(self, request):
-        queryset = selectors.get_releves_for_user(user=request.user)
+        date_debut, date_fin = parse_date_range(request.query_params)
+        queryset = selectors.get_releves_for_user(
+            user=request.user,
+            date_debut=date_debut,
+            date_fin=date_fin,
+        )
         return self.paginated_response(queryset, ReleveCompteurDetailSerializer)
 
     @extend_schema(
@@ -181,11 +208,17 @@ class RetourConsommableListCreateAPIView(PaginatedResponseMixin, APIView):
 
     @extend_schema(
         summary="Lister les retours de consommables",
+        parameters=DATE_RANGE_PARAMETERS,
         responses={200: RetourConsommableDetailSerializer(many=True)},
         tags=["Suivi - Retours"],
     )
     def get(self, request):
-        queryset = selectors.get_retours_for_user(user=request.user)
+        date_debut, date_fin = parse_date_range(request.query_params)
+        queryset = selectors.get_retours_for_user(
+            user=request.user,
+            date_debut=date_debut,
+            date_fin=date_fin,
+        )
         return self.paginated_response(queryset, RetourConsommableDetailSerializer)
 
     @extend_schema(

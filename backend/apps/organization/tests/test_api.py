@@ -102,6 +102,15 @@ class AuthenticationAPITests(OrganizationAPITestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.cookies[settings.JWT_AUTH_COOKIE]["max-age"], 0)
 
+    def test_logout_sans_jeton_expire_reste_possible(self):
+        """La déconnexion doit aboutir même sans session active côté API."""
+        self.client.cookies.clear()
+
+        response = self.client.post("/api/v1/auth/logout/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.cookies[settings.JWT_AUTH_COOKIE]["max-age"], 0)
+
     def test_change_password_then_old_password_fails(self):
         self.login()
 

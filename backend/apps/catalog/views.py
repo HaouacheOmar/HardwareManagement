@@ -1,5 +1,6 @@
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.http import Http404
+from django.utils.dateparse import parse_date
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied
@@ -10,6 +11,7 @@ from rest_framework.views import APIView
 
 from apps.catalog import selectors, services
 from apps.catalog.serializers import (
+    CodeInventaireSerializer,
     CompatibiliteSerializer,
     ConsommableChangeStatutSerializer,
     ConsommableCreateUpdateSerializer,
@@ -22,6 +24,7 @@ from apps.catalog.serializers import (
     TypeInvestissementDetailSerializer,
     TypeInvestissementSerializer,
 )
+from apps.core.date_filters import parse_date_range
 from apps.organization.models import Role
 
 
@@ -250,11 +253,14 @@ class InvestissementListCreateAPIView(APIView):
             OpenApiParameter(name="type_investissement_id", type=int, required=False),
             OpenApiParameter(name="departement_id", type=int, required=False),
             OpenApiParameter(name="search", type=str, required=False),
+            OpenApiParameter(name="date_debut", type=str, required=False),
+            OpenApiParameter(name="date_fin", type=str, required=False),
         ],
         responses={200: InvestissementDetailSerializer(many=True)},
         tags=["Catalogue - Investissements"],
     )
     def get(self, request):
+        date_debut, date_fin = parse_date_range(request.query_params)
         investissements = selectors.list_investissements_for_user(
             user=request.user,
             statut=request.query_params.get("statut"),
@@ -267,6 +273,8 @@ class InvestissementListCreateAPIView(APIView):
                 "departement_id",
             ),
             search=request.query_params.get("search"),
+            date_debut=date_debut,
+            date_fin=date_fin,
         )
         serializer = InvestissementDetailSerializer(investissements, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
@@ -290,6 +298,64 @@ class InvestissementListCreateAPIView(APIView):
         )
         output = InvestissementDetailSerializer(refreshed or investissement)
         return Response(output.data, status=status.HTTP_201_CREATED)
+
+
+class InvestissementNextCodeAPIView(APIView):
+    """Propose le prochain code d'inventaire pour un modèle et une année."""
+
+    permission_classes = (IsAuthenticated,)
+
+    @extend_schema(
+        summary="Générer le prochain code d'inventaire",
+        parameters=[
+            OpenApiParameter(
+                name="type_investissement_id", type=int, required=True
+            ),
+            OpenApiParameter(name="date_acquisition", type=str, required=False),
+        ],
+        responses={200: CodeInventaireSerializer},
+        tags=["Catalogue - Investissements"],
+    )
+    def get(self, request):
+        type_id = _parse_int_param(
+            request.query_params.get("type_investissement_id"),
+            "type_investissement_id",
+        )
+        if type_id is None:
+            raise DRFValidationError(
+                {
+                    "type_investissement_id": (
+                        "Le paramètre 'type_investissement_id' est obligatoire."
+                    )
+                }
+            )
+        type_inv = _get_or_404(
+            selectors.get_type_investissement_by_id(
+                type_investissement_id=type_id
+            ),
+            "Modèle introuvable.",
+        )
+
+        date_acquisition = None
+        raw_date = request.query_params.get("date_acquisition")
+        if raw_date:
+            date_acquisition = parse_date(raw_date)
+            if date_acquisition is None:
+                raise DRFValidationError(
+                    {
+                        "date_acquisition": (
+                            "La date doit être au format AAAA-MM-JJ."
+                        )
+                    }
+                )
+
+        code = services.generate_code_inventaire(
+            type_investissement=type_inv,
+            date_acquisition=date_acquisition,
+        )
+        return Response(
+            {"code_inventaire": code}, status=status.HTTP_200_OK
+        )
 
 
 class InvestissementDetailAPIView(APIView):
@@ -507,6 +573,7 @@ class ConsommableListCreateAPIView(APIView):
     )
     def get(self, request):
         consommables = selectors.list_consommables(
+            user=request.user,
             statut=request.query_params.get("statut"),
             type_consommable_id=_parse_int_param(
                 request.query_params.get("type_consommable_id"),

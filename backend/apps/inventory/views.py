@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from django.http import Http404
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
+from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.core.date_filters import parse_date_range
 from apps.core.pagination import PaginatedResponseMixin
 from apps.organization.permissions import (
     IsGestionnaireStockIT,
@@ -27,6 +29,41 @@ from .serializers import (
 from .tasks import generer_bon_affectation_pdf, generer_bon_dotation_pdf
 
 
+DATE_RANGE_PARAMETERS = [
+    OpenApiParameter(
+        name="date_debut",
+        type=str,
+        required=False,
+        description="Borne inférieure inclusive (AAAA-MM-JJ).",
+    ),
+    OpenApiParameter(
+        name="date_fin",
+        type=str,
+        required=False,
+        description="Borne supérieure inclusive (AAAA-MM-JJ).",
+    ),
+]
+
+DEPARTEMENT_PARAMETER = OpenApiParameter(
+    name="departement_id",
+    type=int,
+    required=False,
+    description="Filtre sur le département bénéficiaire (destinataire).",
+)
+
+
+def _parse_int_param(value: str | None, param_name: str) -> int | None:
+    """Convertit un paramètre de requête entier en int Python."""
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise DRFValidationError(
+            {param_name: f"Le paramètre '{param_name}' doit être un entier valide."}
+        ) from exc
+
+
 def _get_or_404(instance, message: str):
     if instance is None:
         raise Http404(message)
@@ -43,11 +80,17 @@ class ApprovisionnementListCreateAPIView(PaginatedResponseMixin, APIView):
 
     @extend_schema(
         summary="Lister les approvisionnements",
+        parameters=DATE_RANGE_PARAMETERS,
         responses={200: ApprovisionnementDetailSerializer(many=True)},
         tags=["Mouvements - Approvisionnements"],
     )
     def get(self, request):
-        queryset = selectors.get_approvisionnements_for_user(user=request.user)
+        date_debut, date_fin = parse_date_range(request.query_params)
+        queryset = selectors.get_approvisionnements_for_user(
+            user=request.user,
+            date_debut=date_debut,
+            date_fin=date_fin,
+        )
         return self.paginated_response(queryset, ApprovisionnementDetailSerializer)
 
     @extend_schema(
@@ -98,11 +141,21 @@ class AffectationListCreateAPIView(PaginatedResponseMixin, APIView):
 
     @extend_schema(
         summary="Lister les affectations d'investissements",
+        parameters=[*DATE_RANGE_PARAMETERS, DEPARTEMENT_PARAMETER],
         responses={200: AffectationDetailSerializer(many=True)},
         tags=["Mouvements - Affectations"],
     )
     def get(self, request):
-        queryset = selectors.get_affectations_for_user(user=request.user)
+        date_debut, date_fin = parse_date_range(request.query_params)
+        queryset = selectors.get_affectations_for_user(
+            user=request.user,
+            date_debut=date_debut,
+            date_fin=date_fin,
+            departement_id=_parse_int_param(
+                request.query_params.get("departement_id"),
+                "departement_id",
+            ),
+        )
         return self.paginated_response(queryset, AffectationDetailSerializer)
 
     @extend_schema(
@@ -176,11 +229,21 @@ class DotationListCreateAPIView(PaginatedResponseMixin, APIView):
 
     @extend_schema(
         summary="Lister les dotations de consommables",
+        parameters=[*DATE_RANGE_PARAMETERS, DEPARTEMENT_PARAMETER],
         responses={200: DotationDetailSerializer(many=True)},
         tags=["Mouvements - Dotations"],
     )
     def get(self, request):
-        queryset = selectors.get_dotations_for_user(user=request.user)
+        date_debut, date_fin = parse_date_range(request.query_params)
+        queryset = selectors.get_dotations_for_user(
+            user=request.user,
+            date_debut=date_debut,
+            date_fin=date_fin,
+            departement_id=_parse_int_param(
+                request.query_params.get("departement_id"),
+                "departement_id",
+            ),
+        )
         return self.paginated_response(queryset, DotationDetailSerializer)
 
     @extend_schema(

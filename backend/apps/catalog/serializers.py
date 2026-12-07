@@ -249,6 +249,9 @@ class InvestissementCreateUpdateSerializer(serializers.ModelSerializer):
             "compteur_actuel",
         ]
         read_only_fields = ["id"]
+        extra_kwargs = {
+            "code_inventaire": {"required": False, "allow_blank": True},
+        }
 
     def validate_compteur_actuel(self, value):
         if value is not None and value < 0:
@@ -256,6 +259,12 @@ class InvestissementCreateUpdateSerializer(serializers.ModelSerializer):
                 "Le compteur actuel doit être positif ou nul."
             )
         return value
+
+
+class CodeInventaireSerializer(serializers.Serializer):
+    """Réponse contenant un code d'inventaire proposé."""
+
+    code_inventaire = serializers.CharField()
 
 
 class InvestissementChangeStatutSerializer(serializers.Serializer):

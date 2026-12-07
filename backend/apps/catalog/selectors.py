@@ -1,4 +1,6 @@
 
+from datetime import date
+
 from django.core.cache import cache
 from django.db.models import F, Prefetch, Q, QuerySet
 
@@ -9,6 +11,7 @@ from apps.catalog.models import (
     TypeConsommable,
     TypeInvestissement,
 )
+from apps.core.date_filters import filter_by_date_range
 
 CACHE_KEY_TYPES_INV_LIST = "catalog:types_inv:list"
 CACHE_KEY_TYPES_CONS_LIST = "catalog:types_cons:list"
@@ -176,6 +179,8 @@ def list_investissements_for_user(
     type_investissement_id: int | None = None,
     departement_id: int | None = None,
     search: str | None = None,
+    date_debut: date | None = None,
+    date_fin: date | None = None,
 ) -> QuerySet[Investissement]:
     """Liste les investissements visibles par l'utilisateur (scopé par département hors IT)."""
     qs = _base_investissement_queryset().order_by("-created_at", "code_inventaire")
@@ -200,7 +205,13 @@ def list_investissements_for_user(
             | Q(type_investissement__reference__icontains=search)
         )
 
-    return qs
+    return filter_by_date_range(
+        qs,
+        "date_acquisition",
+        date_debut,
+        date_fin,
+        datetime_field=False,
+    )
 
 
 def list_investissements_by_departement(
@@ -266,12 +277,27 @@ def _base_consommable_queryset() -> QuerySet[Consommable]:
 
 def list_consommables(
     *,
+    user=None,
     statut: str | None = None,
     type_consommable_id: int | None = None,
     search: str | None = None,
 ) -> QuerySet[Consommable]:
-    """Liste les consommables traçables unitairement avec filtres optionnels."""
+    """Liste les consommables traçables unitairement avec filtres optionnels.
+
+    Le service IT voit toutes les pièces ; un autre département ne voit que les
+    pièces qui lui ont été dotées (via l'attribution de dotation).
+    """
     qs = _base_consommable_queryset().order_by("-created_at", "id")
+
+    if user is not None and not getattr(
+        getattr(user, "departement", None), "est_service_it", False
+    ):
+        departement_id = getattr(user, "departement_id", None)
+        if departement_id is None:
+            return qs.none()
+        qs = qs.filter(
+            attribution__dotation__dept_destinataire_id=departement_id
+        )
 
     if statut:
         qs = qs.filter(statut=statut)

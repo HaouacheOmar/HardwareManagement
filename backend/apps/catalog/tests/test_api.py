@@ -174,6 +174,83 @@ class InvestissementAPITests(CatalogAPITestBase):
             Investissement.objects.filter(code_inventaire="INV-NEW-1").exists()
         )
 
+    def test_next_code_inventaire_uses_model_suffix_and_increments(self):
+        self.client.force_authenticate(user=self.admin_it)
+        url = reverse("catalog:investissement-next-code")
+        params = {
+            "type_investissement_id": self.type_inv.pk,
+            "date_acquisition": "2026-03-10",
+        }
+
+        resp = self.client.get(url, params)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["code_inventaire"], "INV-2026-5440-0001")
+
+        Investissement.objects.create(
+            type_investissement=self.type_inv,
+            code_inventaire="INV-2026-5440-0001",
+            date_acquisition=date(2026, 3, 10),
+        )
+        resp = self.client.get(url, params)
+        self.assertEqual(resp.data["code_inventaire"], "INV-2026-5440-0002")
+
+        # Un autre millésime repart à 1.
+        resp = self.client.get(
+            url,
+            {
+                "type_investissement_id": self.type_inv.pk,
+                "date_acquisition": "2027-01-05",
+            },
+        )
+        self.assertEqual(resp.data["code_inventaire"], "INV-2027-5440-0001")
+
+    def test_next_code_inventaire_requires_valid_model(self):
+        self.client.force_authenticate(user=self.admin_it)
+        url = reverse("catalog:investissement-next-code")
+
+        resp = self.client.get(url)
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+        resp = self.client.get(
+            url,
+            {
+                "type_investissement_id": self.type_inv.pk,
+                "date_acquisition": "10/03/2026",
+            },
+        )
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_create_investissement_generates_code_when_omitted(self):
+        self.client.force_authenticate(user=self.admin_it)
+        url = reverse("catalog:investissement-list-create")
+        payload = {
+            "type_investissement_id": self.type_inv.pk,
+            "date_acquisition": "2026-03-10",
+        }
+
+        resp = self.client.post(url, payload, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp.data["code_inventaire"], "INV-2026-5440-0001")
+
+    def test_list_filtre_par_date_acquisition(self):
+        self.client.force_authenticate(user=self.admin_it)
+        url = reverse("catalog:investissement-list-create")
+
+        resp = self.client.get(
+            url, {"date_debut": "2026-03-02", "date_fin": "2026-03-02"}
+        )
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        items = (
+            resp.data["results"]
+            if isinstance(resp.data, dict) and "results" in resp.data
+            else resp.data
+        )
+        self.assertEqual(
+            {item["code_inventaire"] for item in items},
+            {"INV-FIN-1"},
+        )
+
     def test_detail_and_change_statut_investissement(self):
         self.client.force_authenticate(user=self.admin_it)
         detail_url = reverse(

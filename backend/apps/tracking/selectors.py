@@ -6,8 +6,11 @@ voit que les installations/relevés de ses équipements et ses propres retours.
 
 from __future__ import annotations
 
+from datetime import date
+
 from django.db.models import QuerySet
 
+from apps.core.date_filters import filter_by_date_range
 from apps.organization.models import Employe
 
 from .models import InstallationConsommable, ReleveCompteur, RetourConsommable
@@ -32,7 +35,11 @@ def _base_installation_queryset() -> QuerySet[InstallationConsommable]:
 
 
 def get_installations_for_user(
-    *, user: Employe, actives_only: bool = False
+    *,
+    user: Employe,
+    actives_only: bool = False,
+    date_debut: date | None = None,
+    date_fin: date | None = None,
 ) -> QuerySet[InstallationConsommable]:
     """Historique d'installation visible par l'utilisateur."""
     qs = _base_installation_queryset()
@@ -40,7 +47,7 @@ def get_installations_for_user(
         qs = qs.filter(investissement__departement_actuel_id=user.departement_id)
     if actives_only:
         qs = qs.filter(date_retrait__isnull=True)
-    return qs
+    return filter_by_date_range(qs, "date_installation", date_debut, date_fin)
 
 
 def get_installation_by_id(
@@ -80,11 +87,23 @@ def _base_releve_queryset() -> QuerySet[ReleveCompteur]:
     ).order_by("-date_fin_periode", "-id")
 
 
-def get_releves_for_user(*, user: Employe) -> QuerySet[ReleveCompteur]:
-    """Historique des relevés de compteurs visible par l'utilisateur."""
+def get_releves_for_user(
+    *,
+    user: Employe,
+    date_debut: date | None = None,
+    date_fin: date | None = None,
+) -> QuerySet[ReleveCompteur]:
+    """Historique des relevés de compteurs visible par l'utilisateur.
+
+    La plage filtre les relevés dont la période chevauche l'intervalle demandé.
+    """
     qs = _base_releve_queryset()
     if not _is_it_department(user):
         qs = qs.filter(investissement__departement_actuel_id=user.departement_id)
+    if date_debut is not None:
+        qs = qs.filter(date_fin_periode__gte=date_debut)
+    if date_fin is not None:
+        qs = qs.filter(date_debut_periode__lte=date_fin)
     return qs
 
 
@@ -117,12 +136,17 @@ def _base_retour_queryset() -> QuerySet[RetourConsommable]:
     ).order_by("-date_retour", "-id")
 
 
-def get_retours_for_user(*, user: Employe) -> QuerySet[RetourConsommable]:
+def get_retours_for_user(
+    *,
+    user: Employe,
+    date_debut: date | None = None,
+    date_fin: date | None = None,
+) -> QuerySet[RetourConsommable]:
     """Dossiers de retour visibles par l'utilisateur."""
     qs = _base_retour_queryset()
     if not _is_it_department(user):
         qs = qs.filter(departement_retour_id=user.departement_id)
-    return qs
+    return filter_by_date_range(qs, "date_retour", date_debut, date_fin)
 
 
 def get_retour_by_id(
