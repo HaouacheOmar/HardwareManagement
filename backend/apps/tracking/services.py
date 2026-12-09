@@ -28,7 +28,12 @@ from apps.core.exceptions import (
 )
 from apps.organization.models import Employe, Role
 
-from .models import InstallationConsommable, ReleveCompteur, RetourConsommable
+from .models import (
+    InstallationConsommable,
+    LectureSNMP,
+    ReleveCompteur,
+    RetourConsommable,
+)
 
 # Seuil d'usure considéré comme normal par rapport au rendement théorique.
 SEUIL_USURE_NORMALE = 0.9
@@ -293,6 +298,7 @@ def enregistrer_releve_compteur(
     date_fin_periode,
     compteur_debut: int,
     compteur_fin: int,
+    lecture_snmp: LectureSNMP | None = None,
 ) -> ReleveCompteur:
     """Enregistre un relevé périodique et met à jour le compteur de l'équipement.
 
@@ -350,12 +356,38 @@ def enregistrer_releve_compteur(
             code="compteur_incoherent",
         )
 
+    source = ReleveCompteur.Source.MANUEL
+    if lecture_snmp is not None:
+        lecture = LectureSNMP.objects.get(pk=lecture_snmp.pk)
+        if lecture.investissement_id != locked.pk:
+            raise BusinessLogicError(
+                "La lecture SNMP ne concerne pas cet équipement.",
+                code="lecture_snmp_incoherente",
+            )
+        if (
+            lecture.statut != LectureSNMP.Statut.SUCCES
+            or lecture.compteur is None
+        ):
+            raise BusinessLogicError(
+                "La lecture SNMP sélectionnée n'a pas abouti.",
+                code="lecture_snmp_invalide",
+            )
+        if lecture.compteur != compteur_fin:
+            raise BusinessLogicError(
+                f"Le compteur de fin ({compteur_fin}) ne correspond pas à la "
+                f"lecture SNMP ({lecture.compteur}).",
+                code="compteur_incoherent",
+            )
+        source = ReleveCompteur.Source.SNMP
+
     releve = ReleveCompteur.objects.create(
         investissement=locked,
         date_debut_periode=date_debut_periode,
         date_fin_periode=date_fin_periode,
         compteur_debut=compteur_debut,
         compteur_fin=compteur_fin,
+        source=source,
+        lecture_snmp=lecture_snmp,
     )
 
     try:
@@ -371,6 +403,43 @@ def enregistrer_releve_compteur(
         lambda: _invalidate_tracking_caches(departement_ids=(departement_id,))
     )
     return releve
+
+
+def lire_compteur_snmp(
+    *, operateur: Employe, investissement: Investissement
+) -> LectureSNMP:
+    """Interroge le compteur d'un équipement par SNMP.
+
+    La lecture est toujours journalisée, y compris en cas d'échec. Les droits
+    sont ceux du relevé : gestionnaire de stock IT ou employé du département
+    détenteur.
+    """
+    locked = Investissement.objects.select_related("departement_actuel").get(
+        pk=investissement.pk
+    )
+    _assert_operateur_peut_agir(
+        operateur, departement_id=locked.departement_actuel_id
+    )
+
+    from . import snmp
+
+    return snmp.lire_compteur(investissement=locked)
+
+
+def derniere_lecture_snmp(
+    *, operateur: Employe, investissement: Investissement
+) -> LectureSNMP | None:
+    """Dernière lecture SNMP réussie, si l'opérateur peut voir l'équipement."""
+    locked = Investissement.objects.select_related("departement_actuel").get(
+        pk=investissement.pk
+    )
+    _assert_operateur_peut_agir(
+        operateur, departement_id=locked.departement_actuel_id
+    )
+
+    from . import snmp
+
+    return snmp.derniere_lecture_reussie(investissement=locked)
 
 
 

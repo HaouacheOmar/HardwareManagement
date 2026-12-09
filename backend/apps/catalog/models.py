@@ -216,6 +216,27 @@ class Investissement(TimeStampedModel):
     compteur_actuel = models.IntegerField(
         null=True, blank=True, verbose_name="Compteur actuel"
     )
+    adresse_ip = models.GenericIPAddressField(
+        null=True, blank=True, verbose_name="Adresse IP"
+    )
+    snmp_actif = models.BooleanField(
+        default=False, verbose_name="Supervision SNMP"
+    )
+    snmp_port = models.PositiveSmallIntegerField(
+        default=161, verbose_name="Port SNMP"
+    )
+    snmp_version = models.CharField(
+        max_length=4,
+        choices=(("v2c", "v2c"), ("v3", "v3")),
+        default="v2c",
+        verbose_name="Version SNMP",
+    )
+    snmp_community = models.CharField(
+        max_length=255, blank=True, verbose_name="Communauté SNMP"
+    )
+    snmp_oid_compteur = models.CharField(
+        max_length=128, blank=True, verbose_name="OID du compteur"
+    )
 
     class Meta:
         db_table = "cat_investissement"
@@ -241,6 +262,11 @@ class Investissement(TimeStampedModel):
                 condition=Q(compteur_actuel__isnull=True)
                 | Q(compteur_actuel__gte=0),
                 name="CK_inv_compteur",
+            ),
+            models.UniqueConstraint(
+                fields=["adresse_ip"],
+                condition=Q(adresse_ip__isnull=False),
+                name="uq_inv_adresse_ip_not_null",
             ),
         ]
 

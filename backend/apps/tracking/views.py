@@ -17,6 +17,8 @@ from . import selectors, services
 from .serializers import (
     InstallationConsommableCreateSerializer,
     InstallationConsommableDetailSerializer,
+    LectureSNMPDetailSerializer,
+    LireCompteurSNMPSerializer,
     ReleveCompteurCreateSerializer,
     ReleveCompteurDetailSerializer,
     RetirerConsommableSerializer,
@@ -24,7 +26,6 @@ from .serializers import (
     RetourConsommableDetailSerializer,
     RetourDiagnosticSerializer,
 )
-
 
 DATE_RANGE_PARAMETERS = [
     OpenApiParameter(
@@ -196,6 +197,76 @@ class ReleveCompteurDetailAPIView(APIView):
             "Relevé de compteur introuvable.",
         )
         return Response(ReleveCompteurDetailSerializer(releve).data)
+
+
+class LectureSNMPListAPIView(APIView):
+    """Consultation des lectures SNMP d'un équipement."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary="Dernière lecture SNMP réussie d'un équipement",
+        parameters=[
+            OpenApiParameter(
+                name="investissement_id", type=int, required=True
+            )
+        ],
+        responses={200: LectureSNMPDetailSerializer},
+        tags=["Suivi - Relevés"],
+    )
+    def get(self, request):
+        from apps.catalog import selectors as catalog_selectors
+
+        raw_id = request.query_params.get("investissement_id")
+        try:
+            investissement_id = int(raw_id) if raw_id else None
+        except (TypeError, ValueError):
+            investissement_id = None
+        if investissement_id is None:
+            return Response(
+                {"investissement_id": "Le paramètre est obligatoire."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        investissement = _get_or_404(
+            catalog_selectors.get_investissement_by_id(
+                investissement_id=investissement_id
+            ),
+            "Équipement introuvable.",
+        )
+        lecture = services.derniere_lecture_snmp(
+            operateur=request.user, investissement=investissement
+        )
+        return Response(
+            {
+                "lecture": (
+                    LectureSNMPDetailSerializer(lecture).data
+                    if lecture is not None
+                    else None
+                )
+            }
+        )
+
+
+class LireCompteurSNMPAPIView(APIView):
+    """Interroge une imprimante par SNMP et journalise la lecture."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary="Lire le compteur d'un équipement par SNMP",
+        request=LireCompteurSNMPSerializer,
+        responses={200: LectureSNMPDetailSerializer},
+        tags=["Suivi - Relevés"],
+    )
+    def post(self, request):
+        serializer = LireCompteurSNMPSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        lecture = services.lire_compteur_snmp(
+            operateur=request.user,
+            investissement=serializer.validated_data["investissement"],
+        )
+        return Response(LectureSNMPDetailSerializer(lecture).data)
 
 
 class RetourConsommableListCreateAPIView(PaginatedResponseMixin, APIView):

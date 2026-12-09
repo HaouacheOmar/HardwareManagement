@@ -4,6 +4,8 @@ from .views import (
     DiagnostiquerRetourAPIView,
     InstallationConsommableDetailAPIView,
     InstallationConsommableListCreateAPIView,
+    LectureSNMPListAPIView,
+    LireCompteurSNMPAPIView,
     ReleveCompteurDetailAPIView,
     ReleveCompteurListCreateAPIView,
     RetirerConsommableAPIView,
@@ -22,6 +24,8 @@ urlpatterns = [
     # Periodic Equipment Meter Readings
     path("releves-compteur/", ReleveCompteurListCreateAPIView.as_view(), name="releve-compteur-list-create"),
     path("releves-compteur/<int:pk>/", ReleveCompteurDetailAPIView.as_view(), name="releve-compteur-detail"),
+    path("releves-compteur/lire-snmp/", LireCompteurSNMPAPIView.as_view(), name="releve-compteur-lire-snmp"),
+    path("releves-compteur/derniere-lecture/", LectureSNMPListAPIView.as_view(), name="releve-compteur-derniere-lecture"),
 
     # Consumable Returns & IT Diagnostic Audit
     path("retours/", RetourConsommableListCreateAPIView.as_view(), name="retour-list-create"),

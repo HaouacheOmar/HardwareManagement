@@ -2,6 +2,7 @@ import os
 from datetime import timedelta
 from pathlib import Path
 
+from celery.schedules import crontab
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -177,3 +178,17 @@ CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND", f"{REDIS_URL}/2")
 CELERY_ACCEPT_CONTENT = ["json"]
 CELERY_TASK_SERIALIZER = "json"
 CELERY_RESULT_SERIALIZER = "json"
+CELERY_TIMEZONE = TIME_ZONE
+
+# Relevé SNMP planifié des imprimantes supervisées : tous les jours à 02:00.
+CELERY_BEAT_SCHEDULE = {
+    "tracking.lire_compteurs_snmp": {
+        "task": "tracking.lire_compteurs_snmp",
+        "schedule": crontab(hour=2, minute=0),
+    },
+}
+
+# Supervision SNMP des imprimantes (relevés de compteurs).
+SNMP_DEFAULT_COMMUNITY = os.getenv("SNMP_DEFAULT_COMMUNITY", "public")
+SNMP_TIMEOUT = float(os.getenv("SNMP_TIMEOUT", "2"))
+SNMP_RETRIES = int(os.getenv("SNMP_RETRIES", "1"))

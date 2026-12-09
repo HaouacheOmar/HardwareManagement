@@ -15,7 +15,12 @@ from apps.organization.serializers import (
     EmployeSummarySerializer,
 )
 
-from .models import InstallationConsommable, ReleveCompteur, RetourConsommable
+from .models import (
+    InstallationConsommable,
+    LectureSNMP,
+    ReleveCompteur,
+    RetourConsommable,
+)
 
 # ---------------------------------------------------------------------------
 # Installations
@@ -75,6 +80,10 @@ class ReleveCompteurDetailSerializer(serializers.ModelSerializer):
 
     investissement = InvestissementSummarySerializer(read_only=True)
     consommation = serializers.IntegerField(read_only=True)
+    source_display = serializers.CharField(
+        source="get_source_display", read_only=True
+    )
+    lecture_snmp_id = serializers.IntegerField(read_only=True, allow_null=True)
 
     class Meta:
         model = ReleveCompteur
@@ -86,6 +95,9 @@ class ReleveCompteurDetailSerializer(serializers.ModelSerializer):
             "compteur_debut",
             "compteur_fin",
             "consommation",
+            "source",
+            "source_display",
+            "lecture_snmp_id",
         ]
         read_only_fields = fields
 
@@ -101,6 +113,12 @@ class ReleveCompteurCreateSerializer(serializers.Serializer):
     date_fin_periode = serializers.DateField()
     compteur_debut = serializers.IntegerField(min_value=0)
     compteur_fin = serializers.IntegerField(min_value=0)
+    lecture_snmp_id = serializers.PrimaryKeyRelatedField(
+        source="lecture_snmp",
+        queryset=LectureSNMP.objects.all(),
+        required=False,
+        allow_null=True,
+    )
 
     def validate(self, attrs: dict) -> dict:
         if attrs["date_fin_periode"] < attrs["date_debut_periode"]:
@@ -124,11 +142,46 @@ class ReleveCompteurCreateSerializer(serializers.Serializer):
         return attrs
 
 
+class LectureSNMPDetailSerializer(serializers.ModelSerializer):
+    """Trace d'une lecture SNMP, réussie ou non."""
+
+    investissement = InvestissementSummarySerializer(read_only=True)
+    statut_display = serializers.CharField(
+        source="get_statut_display", read_only=True
+    )
+    source_display = serializers.CharField(
+        source="get_source_display", read_only=True
+    )
+
+    class Meta:
+        model = LectureSNMP
+        fields = [
+            "id",
+            "investissement",
+            "date_lecture",
+            "compteur",
+            "numero_serie_lu",
+            "statut",
+            "statut_display",
+            "message",
+            "source",
+            "source_display",
+        ]
+        read_only_fields = fields
+
+
+class LireCompteurSNMPSerializer(serializers.Serializer):
+    """Équipement à interroger par SNMP."""
+
+    investissement_id = serializers.PrimaryKeyRelatedField(
+        source="investissement",
+        queryset=Investissement.objects.all(),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Retours de consommables
 # ---------------------------------------------------------------------------
-
-
 class RetourConsommableDetailSerializer(serializers.ModelSerializer):
     """Restitution d'un dossier de retour et de son diagnostic."""
 

@@ -1,6 +1,7 @@
 """Tests d'intégration REST du suivi d'exploitation."""
 
 from datetime import date, datetime
+from unittest.mock import AsyncMock, patch
 
 from django.test import TestCase
 from django.urls import reverse
@@ -17,9 +18,10 @@ from apps.catalog.models import (
 from apps.inventory import services as inventory_services
 from apps.inventory.models import Approvisionnement
 from apps.organization.models import Departement, Employe, Role
-from apps.tracking import services
+from apps.tracking import services, snmp
 from apps.tracking.models import (
     InstallationConsommable,
+    LectureSNMP,
     ReleveCompteur,
     RetourConsommable,
 )
@@ -424,6 +426,150 @@ class TrackingAPITestCase(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["id"], releve.pk)
+
+    # ------------------------------------------------------------------
+    # Relevés assistés par SNMP
+    # ------------------------------------------------------------------
+
+    def _activer_snmp(self, investissement: Investissement) -> None:
+        investissement.adresse_ip = "10.10.0.50"
+        investissement.snmp_actif = True
+        investissement.save(update_fields=["adresse_ip", "snmp_actif"])
+
+    def test_lire_compteur_snmp_enregistre_une_lecture(self):
+        investissement = self._creer_investissement_affecte("API-SNMP-OK")
+        self._activer_snmp(investissement)
+        self._authenticate()
+
+        resultat = snmp.ResultatLecture(
+            statut=LectureSNMP.Statut.SUCCES,
+            compteur=12500,
+            numero_serie_lu="SN-API-SNMP-OK",
+            message="",
+            duree_ms=42,
+        )
+        with patch(
+            "apps.tracking.snmp._interroger_async",
+            new=AsyncMock(return_value=resultat),
+        ):
+            response = self.client.post(
+                reverse("tracking:releve-compteur-lire-snmp"),
+                {"investissement_id": investissement.pk},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["statut"], "SUCCES")
+        self.assertEqual(response.data["compteur"], 12500)
+        self.assertTrue(
+            LectureSNMP.objects.filter(
+                investissement=investissement,
+                statut=LectureSNMP.Statut.SUCCES,
+                compteur=12500,
+            ).exists()
+        )
+
+    def test_lire_compteur_snmp_journalise_un_echec(self):
+        investissement = self._creer_investissement_affecte("API-SNMP-KO")
+        self._activer_snmp(investissement)
+        self._authenticate()
+
+        resultat = snmp.ResultatLecture(
+            statut=LectureSNMP.Statut.ECHEC,
+            compteur=None,
+            numero_serie_lu="",
+            message="Aucune réponse SNMP reçue avant le délai d'attente.",
+            duree_ms=2000,
+        )
+        with patch(
+            "apps.tracking.snmp._interroger_async",
+            new=AsyncMock(return_value=resultat),
+        ):
+            response = self.client.post(
+                reverse("tracking:releve-compteur-lire-snmp"),
+                {"investissement_id": investissement.pk},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["statut"], "ECHEC")
+        self.assertIsNone(response.data["compteur"])
+        lecture = LectureSNMP.objects.get(investissement=investissement)
+        self.assertIn("délai d'attente", lecture.message)
+
+    def test_lire_compteur_snmp_refuse_un_autre_departement(self):
+        investissement = self._creer_investissement_affecte(
+            "API-SNMP-FIN", dept=self.fin
+        )
+        self._activer_snmp(investissement)
+        self._authenticate(self.employe_rh)
+
+        response = self.client.post(
+            reverse("tracking:releve-compteur-lire-snmp"),
+            {"investissement_id": investissement.pk},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data["code"], "departement_incompatible")
+        self.assertFalse(
+            LectureSNMP.objects.filter(investissement=investissement).exists()
+        )
+
+    def test_releve_alimente_par_une_lecture_snmp(self):
+        investissement = self._creer_investissement_affecte("API-SNMP-REL")
+        self._activer_snmp(investissement)
+        lecture = LectureSNMP.objects.create(
+            investissement=investissement,
+            compteur=12500,
+            numero_serie_lu="SN-API-SNMP-REL",
+            statut=LectureSNMP.Statut.SUCCES,
+        )
+        self._authenticate()
+
+        response = self.client.post(
+            reverse("tracking:releve-compteur-list-create"),
+            {
+                "investissement_id": investissement.pk,
+                "date_debut_periode": "2026-01-01",
+                "date_fin_periode": "2026-01-31",
+                "compteur_debut": 12000,
+                "compteur_fin": 12500,
+                "lecture_snmp_id": lecture.pk,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["source"], "SNMP")
+        releve = ReleveCompteur.objects.get(pk=response.data["id"])
+        self.assertEqual(releve.lecture_snmp_id, lecture.pk)
+
+    def test_releve_refuse_une_lecture_snmp_incoherente(self):
+        investissement = self._creer_investissement_affecte("API-SNMP-BAD")
+        self._activer_snmp(investissement)
+        lecture = LectureSNMP.objects.create(
+            investissement=investissement,
+            compteur=12500,
+            statut=LectureSNMP.Statut.SUCCES,
+        )
+        self._authenticate()
+
+        response = self.client.post(
+            reverse("tracking:releve-compteur-list-create"),
+            {
+                "investissement_id": investissement.pk,
+                "date_debut_periode": "2026-01-01",
+                "date_fin_periode": "2026-01-31",
+                "compteur_debut": 12000,
+                "compteur_fin": 12600,
+                "lecture_snmp_id": lecture.pk,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data["code"], "compteur_incoherent")
 
     # ------------------------------------------------------------------
     # Retours et diagnostics

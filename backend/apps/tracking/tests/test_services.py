@@ -1,6 +1,7 @@
 """Tests métier du suivi d'exploitation et de l'audit des retours."""
 
 from datetime import date
+from unittest.mock import AsyncMock, patch
 
 from django.test import TestCase
 
@@ -19,8 +20,12 @@ from apps.core.exceptions import (
 from apps.inventory import services as inventory_services
 from apps.inventory.models import Approvisionnement
 from apps.organization.models import Departement, Employe, Role
-from apps.tracking import selectors, services
-from apps.tracking.models import InstallationConsommable, RetourConsommable
+from apps.tracking import selectors, services, snmp
+from apps.tracking.models import (
+    InstallationConsommable,
+    LectureSNMP,
+    RetourConsommable,
+)
 from apps.tracking.tasks import generer_rapport_mensuel_compteurs
 
 
@@ -767,3 +772,146 @@ class TrackingServiceTestCase(TestCase):
         self.assertEqual(par_departement["Ressources Humaines"]["consommation_compteurs"], 1000)
         self.assertEqual(par_departement["Finance"]["consommation_compteurs"], 500)
         self.assertEqual(par_departement["Finance"]["nb_releves"], 1)
+
+    # ------------------------------------------------------------------
+    # Lectures SNMP
+    # ------------------------------------------------------------------
+
+    def _equipement_snmp(self, prefix: str) -> Investissement:
+        investissement = self._creer_investissement_affecte(prefix)
+        investissement.adresse_ip = "10.10.0.50"
+        investissement.snmp_actif = True
+        investissement.save(update_fields=["adresse_ip", "snmp_actif"])
+        return investissement
+
+    @staticmethod
+    def _var_bind(oid: str, valeur) -> tuple[str, object]:
+        return (oid, valeur)
+
+    def _patch_snmp(self, *, err_indication=None, var_binds=()):
+        return patch.multiple(
+            "pysnmp.hlapi.v3arch.asyncio",
+            UdpTransportTarget=type(
+                "FauxTarget",
+                (),
+                {"create": AsyncMock(return_value=object())},
+            ),
+            get_cmd=AsyncMock(
+                return_value=(err_indication, 0, 0, tuple(var_binds))
+            ),
+        )
+
+    def test_lire_compteur_sans_supervision_journalise_un_echec(self):
+        investissement = self._creer_investissement_affecte("SNMP-INACTIF")
+
+        lecture = snmp.lire_compteur(investissement=investissement)
+
+        self.assertEqual(lecture.statut, LectureSNMP.Statut.ECHEC)
+        self.assertIn("supervision SNMP", lecture.message)
+
+    def test_lire_compteur_sans_adresse_ip_journalise_un_echec(self):
+        investissement = self._creer_investissement_affecte("SNMP-SANS-IP")
+        investissement.snmp_actif = True
+        investissement.save(update_fields=["snmp_actif"])
+
+        lecture = snmp.lire_compteur(investissement=investissement)
+
+        self.assertEqual(lecture.statut, LectureSNMP.Statut.ECHEC)
+        self.assertIn("adresse IP", lecture.message)
+
+    def test_lire_compteur_refuse_snmp_v3(self):
+        investissement = self._equipement_snmp("SNMP-V3")
+        investissement.snmp_version = "v3"
+        investissement.save(update_fields=["snmp_version"])
+
+        lecture = snmp.lire_compteur(investissement=investissement)
+
+        self.assertEqual(lecture.statut, LectureSNMP.Statut.ECHEC)
+        self.assertIn("v2c", lecture.message)
+
+    def test_lire_compteur_succes_avec_serie_coherente(self):
+        investissement = self._equipement_snmp("SNMP-SUCCES")
+        var_binds = (
+            self._var_bind(
+                "1.3.6.1.2.1.43.10.2.1.4.1.1", 12500
+            ),
+            self._var_bind(
+                "1.3.6.1.2.1.43.5.1.1.17.1", "sn-snmp-succes"
+            ),
+        )
+
+        with self._patch_snmp(var_binds=var_binds):
+            lecture = snmp.lire_compteur(investissement=investissement)
+
+        self.assertEqual(lecture.statut, LectureSNMP.Statut.SUCCES)
+        self.assertEqual(lecture.compteur, 12500)
+        self.assertEqual(lecture.numero_serie_lu, "sn-snmp-succes")
+
+    def test_lire_compteur_refuse_une_serie_differente(self):
+        investissement = self._equipement_snmp("SNMP-SERIE-KO")
+        var_binds = (
+            self._var_bind(
+                "1.3.6.1.2.1.43.10.2.1.4.1.1", 900
+            ),
+            self._var_bind(
+                "1.3.6.1.2.1.43.5.1.1.17.1", "AUTRE-IMPRIMANTE"
+            ),
+        )
+
+        with self._patch_snmp(var_binds=var_binds):
+            lecture = snmp.lire_compteur(investissement=investissement)
+
+        self.assertEqual(lecture.statut, LectureSNMP.Statut.ECHEC)
+        self.assertIn("IP incohérente", lecture.message)
+        investissement.refresh_from_db()
+        self.assertEqual(investissement.compteur_actuel, None)
+
+    def test_lire_compteur_journalise_un_timeout(self):
+        investissement = self._equipement_snmp("SNMP-TIMEOUT")
+
+        with self._patch_snmp(
+            err_indication="No SNMP response received before timeout"
+        ):
+            lecture = snmp.lire_compteur(investissement=investissement)
+
+        self.assertEqual(lecture.statut, LectureSNMP.Statut.ECHEC)
+        self.assertIn("délai d'attente", lecture.message)
+
+    def test_derniere_lecture_reussie_ignore_les_echecs(self):
+        investissement = self._equipement_snmp("SNMP-DERNIERE")
+        LectureSNMP.objects.create(
+            investissement=investissement,
+            compteur=None,
+            statut=LectureSNMP.Statut.ECHEC,
+            message="Timeout",
+        )
+        reussie = LectureSNMP.objects.create(
+            investissement=investissement,
+            compteur=4321,
+            statut=LectureSNMP.Statut.SUCCES,
+        )
+
+        derniere = snmp.derniere_lecture_reussie(investissement=investissement)
+
+        self.assertIsNotNone(derniere)
+        self.assertEqual(derniere.pk, reussie.pk)
+
+    def test_lire_tous_les_compteurs_ignore_les_equipements_non_supervises(self):
+        supervise = self._equipement_snmp("SNMP-PARCOURS")
+        self._creer_investissement_affecte("SNMP-IGNORE")
+
+        with patch(
+            "apps.tracking.snmp.lire_compteur",
+            side_effect=lambda **kwargs: LectureSNMP(
+                investissement=kwargs["investissement"],
+                statut=LectureSNMP.Statut.SUCCES,
+                compteur=1,
+            ),
+        ) as lecture_mock:
+            lectures = snmp.lire_tous_les_compteurs()
+
+        self.assertEqual(len(lectures), 1)
+        self.assertEqual(
+            lecture_mock.call_args.kwargs["investissement"].pk,
+            supervise.pk,
+        )

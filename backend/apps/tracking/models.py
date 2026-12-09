@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from django.db import models
 from django.db.models import Q
+from django.utils import timezone
 
 from apps.catalog.models import Consommable, Investissement, TypeConsommable
 from apps.inventory.models import AuditRecordMixin
@@ -68,8 +69,79 @@ class InstallationConsommable(AuditRecordMixin, models.Model):
         return f"INST-{self.pk} | {self.consommable} → {self.investissement}"
 
 
+class LectureSNMP(AuditRecordMixin, models.Model):
+    """Trace d'une tentative de lecture du compteur d'un équipement par SNMP.
+
+    Une ligne est conservée même en cas d'échec (timeout, IP incohérente) afin
+    de garder un historique exploitable pour le diagnostic.
+    """
+
+    class Statut(models.TextChoices):
+        SUCCES = "SUCCES", "Succès"
+        ECHEC = "ECHEC", "Échec"
+
+    class Source(models.TextChoices):
+        MANUEL = "MANUEL", "Lecture à la demande"
+        PLANIFIE = "PLANIFIE", "Lecture planifiée"
+
+    investissement = models.ForeignKey(
+        Investissement,
+        on_delete=models.PROTECT,
+        related_name="lectures_snmp",
+        verbose_name="équipement interrogé",
+    )
+    date_lecture = models.DateTimeField(
+        "date de la lecture", default=timezone.now
+    )
+    compteur = models.PositiveBigIntegerField(
+        "compteur lu", null=True, blank=True
+    )
+    numero_serie_lu = models.CharField(
+        "numéro de série lu", max_length=100, blank=True
+    )
+    statut = models.CharField(
+        max_length=10,
+        choices=Statut.choices,
+        default=Statut.SUCCES,
+        verbose_name="statut",
+    )
+    message = models.TextField("message", blank=True)
+    source = models.CharField(
+        max_length=10,
+        choices=Source.choices,
+        default=Source.MANUEL,
+        verbose_name="source",
+    )
+
+    class Meta:
+        db_table = "trk_lecture_snmp"
+        verbose_name = "lecture SNMP"
+        verbose_name_plural = "lectures SNMP"
+        ordering = ("-date_lecture", "-id")
+        indexes = [
+            models.Index(
+                fields=["investissement", "-date_lecture"],
+                name="idx_lecture_inv_date",
+            ),
+            models.Index(
+                fields=["statut", "-date_lecture"],
+                name="idx_lecture_statut_date",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return (
+            f"SNMP-{self.pk} | {self.investissement.code_inventaire} "
+            f"({self.statut})"
+        )
+
+
 class ReleveCompteur(AuditRecordMixin, models.Model):
     """Relevé périodique du compteur d'activité d'un équipement."""
+
+    class Source(models.TextChoices):
+        MANUEL = "MANUEL", "Saisie manuelle"
+        SNMP = "SNMP", "Lecture SNMP"
 
     investissement = models.ForeignKey(
         Investissement,
@@ -81,6 +153,20 @@ class ReleveCompteur(AuditRecordMixin, models.Model):
     date_fin_periode = models.DateField("fin de période")
     compteur_debut = models.PositiveIntegerField("compteur de début")
     compteur_fin = models.PositiveIntegerField("compteur de fin")
+    source = models.CharField(
+        max_length=10,
+        choices=Source.choices,
+        default=Source.MANUEL,
+        verbose_name="source",
+    )
+    lecture_snmp = models.ForeignKey(
+        LectureSNMP,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="releves",
+        verbose_name="lecture SNMP d'origine",
+    )
 
     class Meta:
         db_table = "trk_releve_compteur"

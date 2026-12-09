@@ -9,7 +9,7 @@ from celery import shared_task
 from django.db.models import Count, F, Sum
 from django.utils import timezone
 
-from .models import ReleveCompteur, RetourConsommable
+from .models import LectureSNMP, ReleveCompteur, RetourConsommable
 
 logger = logging.getLogger(__name__)
 
@@ -98,3 +98,22 @@ def generer_rapport_mensuel_compteurs(
         len(resultat),
     )
     return resultat
+
+@shared_task(name="tracking.lire_compteurs_snmp")
+def lire_compteurs_snmp() -> dict:
+    """Lit par SNMP le compteur de tous les équipements supervisés."""
+    from . import snmp
+
+    lectures = snmp.lire_tous_les_compteurs(
+        source=LectureSNMP.Source.PLANIFIE
+    )
+    succes = sum(
+        1
+        for lecture in lectures
+        if lecture.statut == LectureSNMP.Statut.SUCCES
+    )
+    return {
+        "total": len(lectures),
+        "succes": succes,
+        "echecs": len(lectures) - succes,
+    }

@@ -312,6 +312,12 @@ class InvestissementNextCodeAPIView(APIView):
                 name="type_investissement_id", type=int, required=True
             ),
             OpenApiParameter(name="date_acquisition", type=str, required=False),
+            OpenApiParameter(
+                name="quantite",
+                type=int,
+                required=False,
+                description="Nombre de codes consécutifs à proposer (1 à 100).",
+            ),
         ],
         responses={200: CodeInventaireSerializer},
         tags=["Catalogue - Investissements"],
@@ -349,12 +355,23 @@ class InvestissementNextCodeAPIView(APIView):
                     }
                 )
 
-        code = services.generate_code_inventaire(
+        raw_quantite = _parse_int_param(
+            request.query_params.get("quantite"), "quantite"
+        )
+        quantite = 1 if raw_quantite is None else raw_quantite
+        if quantite < 1 or quantite > 100:
+            raise DRFValidationError(
+                {"quantite": "La quantité doit être comprise entre 1 et 100."}
+            )
+
+        codes = services.generate_codes_inventaire(
             type_investissement=type_inv,
             date_acquisition=date_acquisition,
+            quantite=quantite,
         )
         return Response(
-            {"code_inventaire": code}, status=status.HTTP_200_OK
+            {"code_inventaire": codes[0], "codes": codes},
+            status=status.HTTP_200_OK,
         )
 
 

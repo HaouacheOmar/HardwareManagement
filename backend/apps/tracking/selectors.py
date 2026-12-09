@@ -21,10 +21,6 @@ def _is_it_department(user: Employe) -> bool:
     return bool(departement and departement.est_service_it)
 
 
-# ---------------------------------------------------------------------------
-# Installations
-# ---------------------------------------------------------------------------
-
 
 def _base_installation_queryset() -> QuerySet[InstallationConsommable]:
     return InstallationConsommable.objects.select_related(
@@ -75,9 +71,6 @@ def get_historique_installations(
     return _base_installation_queryset().filter(consommable_id=consommable_id)
 
 
-# ---------------------------------------------------------------------------
-# Relevés de compteurs
-# ---------------------------------------------------------------------------
 
 
 def _base_releve_queryset() -> QuerySet[ReleveCompteur]:
@@ -120,11 +113,6 @@ def get_releves_for_investissement(
     return get_releves_for_user(user=user).filter(
         investissement_id=investissement_id
     )
-
-
-# ---------------------------------------------------------------------------
-# Retours de consommables
-# ---------------------------------------------------------------------------
 
 
 def _base_retour_queryset() -> QuerySet[RetourConsommable]:

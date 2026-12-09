@@ -204,6 +204,54 @@ class InvestissementAPITests(CatalogAPITestBase):
         )
         self.assertEqual(resp.data["code_inventaire"], "INV-2027-5440-0001")
 
+    def test_next_code_inventaire_supports_quantity(self):
+        self.client.force_authenticate(user=self.admin_it)
+        url = reverse("catalog:investissement-next-code")
+        params = {
+            "type_investissement_id": self.type_inv.pk,
+            "date_acquisition": "2026-03-10",
+            "quantite": 3,
+        }
+
+        resp = self.client.get(url, params)
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["code_inventaire"], "INV-2026-5440-0001")
+        self.assertEqual(
+            resp.data["codes"],
+            [
+                "INV-2026-5440-0001",
+                "INV-2026-5440-0002",
+                "INV-2026-5440-0003",
+            ],
+        )
+
+        Investissement.objects.create(
+            type_investissement=self.type_inv,
+            code_inventaire="INV-2026-5440-0001",
+            date_acquisition=date(2026, 3, 10),
+        )
+        resp = self.client.get(url, params)
+        self.assertEqual(
+            resp.data["codes"],
+            [
+                "INV-2026-5440-0002",
+                "INV-2026-5440-0003",
+                "INV-2026-5440-0004",
+            ],
+        )
+
+    def test_next_code_inventaire_rejects_invalid_quantity(self):
+        self.client.force_authenticate(user=self.admin_it)
+        url = reverse("catalog:investissement-next-code")
+        base = {
+            "type_investissement_id": self.type_inv.pk,
+            "date_acquisition": "2026-03-10",
+        }
+
+        for quantite in (0, 101, "abc"):
+            resp = self.client.get(url, {**base, "quantite": quantite})
+            self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
     def test_next_code_inventaire_requires_valid_model(self):
         self.client.force_authenticate(user=self.admin_it)
         url = reverse("catalog:investissement-next-code")

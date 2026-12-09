@@ -122,15 +122,17 @@ def _acquisition_year(date_acquisition: Any) -> int:
     return timezone.localdate().year
 
 
-def generate_code_inventaire(
+def generate_codes_inventaire(
     *,
     type_investissement: TypeInvestissement,
     date_acquisition: Any = None,
-) -> str:
-    """Génère le prochain code d'inventaire ``INV-ANNEE-SUFFIXE-MODELE-NNNN``.
+    quantite: int = 1,
+) -> list[str]:
+    """Génère ``quantite`` codes d'inventaire consécutifs.
 
-    Le compteur repart à 1 par couple (année, modèle) et suit le plus grand
-    numéro déjà utilisé afin de rester stable en cas de suppression.
+    Les codes suivent le format ``INV-ANNEE-SUFFIXE-MODELE-NNNN``. Le compteur
+    repart à 1 par couple (année, modèle) et suit le plus grand numéro déjà
+    utilisé afin de rester stable en cas de suppression.
     """
     annee = _acquisition_year(date_acquisition)
     prefix = (
@@ -146,8 +148,23 @@ def generate_code_inventaire(
         match = pattern.match(code)
         if match is not None:
             max_counter = max(max_counter, int(match.group(1)))
-    counter = str(max_counter + 1).zfill(CODE_INVENTAIRE_COUNTER_DIGITS)
-    return f"{prefix}{counter}"
+    return [
+        f"{prefix}{str(max_counter + offset).zfill(CODE_INVENTAIRE_COUNTER_DIGITS)}"
+        for offset in range(1, max(1, quantite) + 1)
+    ]
+
+
+def generate_code_inventaire(
+    *,
+    type_investissement: TypeInvestissement,
+    date_acquisition: Any = None,
+) -> str:
+    """Génère le prochain code d'inventaire ``INV-ANNEE-SUFFIXE-MODELE-NNNN``."""
+    return generate_codes_inventaire(
+        type_investissement=type_investissement,
+        date_acquisition=date_acquisition,
+        quantite=1,
+    )[0]
 
 
 def _validate_non_negative(value: int | None, field_label: str) -> None:
@@ -409,6 +426,12 @@ def create_investissement(
     numero_serie: str | None = None,
     departement_actuel: Departement | None = None,
     compteur_actuel: int | None = None,
+    adresse_ip: str | None = None,
+    snmp_actif: bool = False,
+    snmp_port: int = 161,
+    snmp_version: str = "v2c",
+    snmp_community: str = "",
+    snmp_oid_compteur: str = "",
 ) -> Investissement:
     """Enregistre un nouvel équipement physique et met à jour le stock si en magasin IT.
 
@@ -436,6 +459,12 @@ def create_investissement(
         date_acquisition=date_acquisition,
         statut=statut,
         compteur_actuel=compteur_actuel,
+        adresse_ip=adresse_ip,
+        snmp_actif=snmp_actif,
+        snmp_port=snmp_port,
+        snmp_version=snmp_version,
+        snmp_community=snmp_community or "",
+        snmp_oid_compteur=snmp_oid_compteur or "",
     )
     inv.full_clean()
     inv.save()
@@ -465,11 +494,20 @@ def update_investissement(
         "numero_serie",
         "date_acquisition",
         "compteur_actuel",
+        "adresse_ip",
+        "snmp_actif",
+        "snmp_port",
+        "snmp_version",
+        "snmp_community",
+        "snmp_oid_compteur",
     }
     if "compteur_actuel" in fields:
         _validate_non_negative(fields["compteur_actuel"], "Le compteur actuel")
     if "numero_serie" in fields:
         fields["numero_serie"] = _normalize_optional_code(fields["numero_serie"])
+    for text_field in ("snmp_community", "snmp_oid_compteur"):
+        if text_field in fields:
+            fields[text_field] = (fields[text_field] or "").strip()
 
     locked = Investissement.objects.select_for_update().get(pk=investissement.pk)
     updated_fields = _apply_updates(locked, allowed_fields, fields)
