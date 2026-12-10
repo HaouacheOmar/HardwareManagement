@@ -70,6 +70,65 @@ class RetirerConsommableSerializer(serializers.Serializer):
     date_retrait = serializers.DateTimeField(required=False, allow_null=True)
 
 
+class InstallerEquipementSerializer(serializers.Serializer):
+    """Validation de l'installation SNMP d'un équipement.
+
+    L'installation attribue l'adresse IP statique de l'appareil et configure
+    sa supervision SNMP. La communauté est acceptée en écriture uniquement et
+    n'est jamais renvoyée au client.
+    """
+
+    investissement_id = serializers.PrimaryKeyRelatedField(
+        source="investissement",
+        queryset=Investissement.objects.all(),
+    )
+    adresse_ip = serializers.IPAddressField(required=False, allow_null=True)
+    snmp_actif = serializers.BooleanField(default=True)
+    snmp_port = serializers.IntegerField(
+        min_value=1, max_value=65535, required=False
+    )
+    snmp_version = serializers.ChoiceField(
+        choices=("v2c", "v3"), required=False
+    )
+    snmp_community = serializers.CharField(
+        required=False, allow_blank=True, write_only=True, max_length=255
+    )
+    snmp_oid_compteur = serializers.CharField(
+        required=False, allow_blank=True, max_length=128
+    )
+
+    def validate(self, attrs: dict) -> dict:
+        investissement = attrs["investissement"]
+        adresse_ip = attrs.get("adresse_ip")
+        snmp_actif = attrs.get("snmp_actif", True)
+
+        if snmp_actif and not adresse_ip:
+            raise serializers.ValidationError(
+                {
+                    "adresse_ip": (
+                        "L'adresse IP statique est obligatoire quand la "
+                        "supervision SNMP est activée."
+                    )
+                }
+            )
+
+        if adresse_ip:
+            doublon = Investissement.objects.filter(
+                adresse_ip=adresse_ip
+            ).exclude(pk=investissement.pk)
+            if doublon.exists():
+                raise serializers.ValidationError(
+                    {
+                        "adresse_ip": (
+                            "Cette adresse IP est déjà attribuée à un autre "
+                            "équipement."
+                        )
+                    }
+                )
+
+        return attrs
+
+
 # ---------------------------------------------------------------------------
 # Relevés de compteurs
 # ---------------------------------------------------------------------------

@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from apps.catalog.models import Consommable, Investissement, TypeConsommable
@@ -287,6 +287,90 @@ def retirer_consommable(
     )
     return locked
 
+
+
+@transaction.atomic
+def installer_equipement(
+    *,
+    operateur_it: Employe,
+    investissement: Investissement,
+    adresse_ip: str | None,
+    snmp_actif: bool = True,
+    snmp_port: int | None = None,
+    snmp_version: str | None = None,
+    snmp_community: str = "",
+    snmp_oid_compteur: str | None = None,
+) -> Investissement:
+    """Configure l'installation réseau et SNMP d'un équipement.
+
+    L'opérateur est le gestionnaire de stock IT ou un employé du département
+    auquel l'équipement est affecté. L'adresse IP est unique dans le parc et
+    obligatoire dès que la supervision SNMP est activée.
+    """
+    locked = (
+        Investissement.objects.select_for_update()
+        .select_related("departement_actuel")
+        .get(pk=investissement.pk)
+    )
+    _assert_operateur_peut_agir(
+        operateur_it, departement_id=locked.departement_actuel_id
+    )
+
+    if snmp_actif and not adresse_ip:
+        raise BusinessLogicError(
+            "L'adresse IP statique est obligatoire quand la supervision SNMP "
+            "est activée.",
+            code="adresse_ip_obligatoire",
+        )
+
+    if adresse_ip:
+        doublon = (
+            Investissement.objects.filter(adresse_ip=adresse_ip)
+            .exclude(pk=locked.pk)
+            .exists()
+        )
+        if doublon:
+            raise BusinessLogicError(
+                "Cette adresse IP est déjà attribuée à un autre équipement.",
+                code="adresse_ip_doublon",
+            )
+
+    locked.adresse_ip = adresse_ip or None
+    locked.snmp_actif = snmp_actif
+    if snmp_port is not None:
+        locked.snmp_port = snmp_port
+    if snmp_version is not None:
+        locked.snmp_version = snmp_version
+    if snmp_oid_compteur is not None:
+        locked.snmp_oid_compteur = snmp_oid_compteur.strip()
+    if snmp_community.strip():
+        locked.snmp_community = snmp_community.strip()
+
+    try:
+        locked.save(
+            update_fields=[
+                "adresse_ip",
+                "snmp_actif",
+                "snmp_port",
+                "snmp_version",
+                "snmp_community",
+                "snmp_oid_compteur",
+            ]
+        )
+    except IntegrityError as exc:  # pragma: no cover - course entre requêtes
+        raise BusinessLogicError(
+            "Cette adresse IP est déjà attribuée à un autre équipement.",
+            code="adresse_ip_doublon",
+        ) from exc
+
+    departement_id = locked.departement_actuel_id
+    transaction.on_commit(
+        lambda: (
+            invalidate_departement_assets_cache(departement_id=departement_id),
+            invalidate(CacheKeys.DASHBOARD_IT_SUMMARY),
+        )
+    )
+    return locked
 
 
 @transaction.atomic

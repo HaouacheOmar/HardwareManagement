@@ -253,50 +253,11 @@ class InvestissementCreateUpdateSerializer(serializers.ModelSerializer):
             "numero_serie",
             "date_acquisition",
             "compteur_actuel",
-            "adresse_ip",
-            "snmp_actif",
-            "snmp_port",
-            "snmp_version",
-            "snmp_community",
-            "snmp_oid_compteur",
         ]
         read_only_fields = ["id"]
         extra_kwargs = {
             "code_inventaire": {"required": False, "allow_blank": True},
-            "snmp_community": {"write_only": True, "required": False},
-            "snmp_oid_compteur": {"required": False, "allow_blank": True},
         }
-
-    def validate(self, attrs: dict) -> dict:
-        snmp_actif = attrs.get(
-            "snmp_actif", getattr(self.instance, "snmp_actif", False)
-        )
-        adresse_ip = attrs.get(
-            "adresse_ip", getattr(self.instance, "adresse_ip", None)
-        )
-        if snmp_actif and not adresse_ip:
-            raise serializers.ValidationError(
-                {
-                    "adresse_ip": (
-                        "L'adresse IP est obligatoire quand la supervision "
-                        "SNMP est activée."
-                    )
-                }
-            )
-        if adresse_ip:
-            doublon = Investissement.objects.filter(adresse_ip=adresse_ip)
-            if self.instance is not None:
-                doublon = doublon.exclude(pk=self.instance.pk)
-            if doublon.exists():
-                raise serializers.ValidationError(
-                    {
-                        "adresse_ip": (
-                            "Cette adresse IP est déjà attribuée à un autre "
-                            "équipement."
-                        )
-                    }
-                )
-        return attrs
 
     def validate_compteur_actuel(self, value):
         if value is not None and value < 0:

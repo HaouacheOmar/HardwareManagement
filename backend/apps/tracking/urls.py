@@ -4,6 +4,7 @@ from .views import (
     DiagnostiquerRetourAPIView,
     InstallationConsommableDetailAPIView,
     InstallationConsommableListCreateAPIView,
+    InstallerEquipementAPIView,
     LectureSNMPListAPIView,
     LireCompteurSNMPAPIView,
     ReleveCompteurDetailAPIView,
@@ -18,6 +19,7 @@ app_name = "tracking"
 urlpatterns = [
     # Consumable Installation & Removal on Equipment
     path("installations/", InstallationConsommableListCreateAPIView.as_view(), name="installation-list-create"),
+    path("installations/equipement/", InstallerEquipementAPIView.as_view(), name="installation-equipement"),
     path("installations/<int:pk>/", InstallationConsommableDetailAPIView.as_view(), name="installation-detail"),
     path("installations/<int:pk>/retirer/", RetirerConsommableAPIView.as_view(), name="installation-retirer"),
 

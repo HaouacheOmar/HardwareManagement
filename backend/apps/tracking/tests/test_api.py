@@ -325,6 +325,113 @@ class TrackingAPITestCase(TestCase):
         self.assertEqual(consommable.statut, Consommable.Statut.CONSOMME)
 
     # ------------------------------------------------------------------
+    # Installation d'un équipement (supervision SNMP)
+    # ------------------------------------------------------------------
+
+    def test_installer_un_equipement_configure_le_snmp(self):
+        investissement = self._creer_investissement_affecte("API-EQPT-SNMP")
+        self._authenticate(self.employe_rh)
+
+        response = self.client.post(
+            reverse("tracking:installation-equipement"),
+            {
+                "investissement_id": investissement.pk,
+                "adresse_ip": "192.168.40.15",
+                "snmp_actif": True,
+                "snmp_port": 161,
+                "snmp_version": "v2c",
+                "snmp_community": "public",
+                "snmp_oid_compteur": "",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("snmp_community", response.data)
+        investissement.refresh_from_db()
+        self.assertEqual(investissement.adresse_ip, "192.168.40.15")
+        self.assertTrue(investissement.snmp_actif)
+        self.assertEqual(investissement.snmp_community, "public")
+        self.assertEqual(investissement.departement_actuel_id, self.rh.pk)
+
+    def test_installer_un_equipement_refuse_un_autre_departement(self):
+        investissement = self._creer_investissement_affecte("API-EQPT-AUTRE")
+        self._authenticate(self.employe_fin)
+
+        response = self.client.post(
+            reverse("tracking:installation-equipement"),
+            {
+                "investissement_id": investissement.pk,
+                "adresse_ip": "192.168.40.16",
+                "snmp_actif": True,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        investissement.refresh_from_db()
+        self.assertIsNone(investissement.adresse_ip)
+
+    def test_installer_un_equipement_exige_une_ip_si_snmp_actif(self):
+        investissement = self._creer_investissement_affecte("API-EQPT-SANS-IP")
+        self._authenticate()
+
+        response = self.client.post(
+            reverse("tracking:installation-equipement"),
+            {
+                "investissement_id": investissement.pk,
+                "snmp_actif": True,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("adresse_ip", response.data)
+
+    def test_installer_un_equipement_refuse_une_ip_deja_attribuee(self):
+        premier = self._creer_investissement_affecte("API-EQPT-IP-1")
+        second = self._creer_investissement_affecte("API-EQPT-IP-2")
+        premier.adresse_ip = "192.168.40.17"
+        premier.save(update_fields=["adresse_ip"])
+        self._authenticate()
+
+        response = self.client.post(
+            reverse("tracking:installation-equipement"),
+            {
+                "investissement_id": second.pk,
+                "adresse_ip": "192.168.40.17",
+                "snmp_actif": True,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("adresse_ip", response.data)
+        second.refresh_from_db()
+        self.assertIsNone(second.adresse_ip)
+
+    def test_installer_un_equipement_sans_supervision_conserve_la_communaute(self):
+        investissement = self._creer_investissement_affecte("API-EQPT-OFF")
+        investissement.snmp_community = "secret"
+        investissement.save(update_fields=["snmp_community"])
+        self._authenticate()
+
+        response = self.client.post(
+            reverse("tracking:installation-equipement"),
+            {
+                "investissement_id": investissement.pk,
+                "snmp_actif": False,
+                "snmp_community": "",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        investissement.refresh_from_db()
+        self.assertFalse(investissement.snmp_actif)
+        self.assertEqual(investissement.snmp_community, "secret")
+
+    # ------------------------------------------------------------------
     # Relevés de compteurs
     # ------------------------------------------------------------------
 

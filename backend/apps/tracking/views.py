@@ -9,6 +9,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.catalog.serializers import InvestissementDetailSerializer
 from apps.core.date_filters import parse_date_range
 from apps.core.pagination import PaginatedResponseMixin
 from apps.organization.permissions import IsActiveEmploye, IsGestionnaireStockIT
@@ -17,6 +18,7 @@ from . import selectors, services
 from .serializers import (
     InstallationConsommableCreateSerializer,
     InstallationConsommableDetailSerializer,
+    InstallerEquipementSerializer,
     LectureSNMPDetailSerializer,
     LireCompteurSNMPSerializer,
     ReleveCompteurCreateSerializer,
@@ -138,6 +140,38 @@ class RetirerConsommableAPIView(APIView):
         )
         output = InstallationConsommableDetailSerializer(installation)
         return Response(output.data, status=status.HTTP_200_OK)
+
+
+class InstallerEquipementAPIView(APIView):
+    """Installe un équipement en configurant son adresse IP et sa supervision SNMP."""
+
+    permission_classes = [IsAuthenticated, IsActiveEmploye]
+
+    @extend_schema(
+        summary="Installer un équipement et configurer sa supervision SNMP",
+        request=InstallerEquipementSerializer,
+        responses={200: InvestissementDetailSerializer},
+        tags=["Suivi - Installations"],
+    )
+    def post(self, request):
+        serializer = InstallerEquipementSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        validated = serializer.validated_data
+
+        investissement = services.installer_equipement(
+            operateur_it=request.user,
+            investissement=validated["investissement"],
+            adresse_ip=validated.get("adresse_ip"),
+            snmp_actif=validated.get("snmp_actif", True),
+            snmp_port=validated.get("snmp_port"),
+            snmp_version=validated.get("snmp_version"),
+            snmp_community=validated.get("snmp_community", ""),
+            snmp_oid_compteur=validated.get("snmp_oid_compteur"),
+        )
+        return Response(
+            InvestissementDetailSerializer(investissement).data,
+            status=status.HTTP_200_OK,
+        )
 
 
 class ReleveCompteurListCreateAPIView(PaginatedResponseMixin, APIView):
