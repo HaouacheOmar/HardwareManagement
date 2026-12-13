@@ -10,6 +10,7 @@ drf-spectacular
 redis
 django-redis
 celery
+pysnmp>=7.1,<8
 WeasyPrint
 python-dotenv
 gunicorn

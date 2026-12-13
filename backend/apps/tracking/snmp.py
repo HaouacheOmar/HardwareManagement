@@ -259,6 +259,17 @@ def lire_compteur(
                 numero_serie_attendu=investissement.numero_serie,
             )
         )
+    except ModuleNotFoundError:  # dépendance pysnmp absente de l'environnement
+        resultat = ResultatLecture(
+            statut=LectureSNMP.Statut.ECHEC,
+            compteur=None,
+            numero_serie_lu="",
+            message=(
+                "La bibliothèque pysnmp n'est pas installée sur le serveur. "
+                "Installez-la avec « pip install pysnmp »."
+            ),
+            duree_ms=0,
+        )
     except Exception as exc:  # noqa: BLE001 - on journalise l'échec brut
         resultat = ResultatLecture(
             statut=LectureSNMP.Statut.ECHEC,
