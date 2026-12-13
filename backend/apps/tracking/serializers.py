@@ -88,7 +88,7 @@ class InstallerEquipementSerializer(serializers.Serializer):
         min_value=1, max_value=65535, required=False
     )
     snmp_version = serializers.ChoiceField(
-        choices=("v2c", "v3"), required=False
+        choices=("v1", "v2c", "v3"), required=False
     )
     snmp_community = serializers.CharField(
         required=False, allow_blank=True, write_only=True, max_length=255

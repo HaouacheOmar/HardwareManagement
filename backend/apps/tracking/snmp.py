@@ -60,6 +60,7 @@ async def _interroger_async(
     adresse_ip: str,
     port: int,
     community: str,
+    version: str,
     oid_compteur: str,
     oid_serie: str,
     timeout: float,
@@ -79,41 +80,77 @@ async def _interroger_async(
         get_cmd,
     )
 
+    # mpModel 0 = SNMPv1, 1 = SNMPv2c.
+    mp_model = 0 if version == "v1" else 1
     debut = time.monotonic()
     engine = SnmpEngine()
     transport = await UdpTransportTarget.create(
         (adresse_ip, port), timeout=timeout, retries=retries
     )
-    err_indication, err_status, err_index, var_binds = await get_cmd(
-        engine,
-        CommunityData(community, mpModel=1),
-        transport,
-        ContextData(),
-        ObjectType(ObjectIdentity(oid_compteur)),
-        ObjectType(ObjectIdentity(oid_serie)),
+    authentification = CommunityData(community, mpModel=mp_model)
+
+    async def requete(oids: tuple[str, ...]):
+        return await get_cmd(
+            engine,
+            authentification,
+            transport,
+            ContextData(),
+            *[ObjectType(ObjectIdentity(oid)) for oid in oids],
+        )
+
+    def duree_ms() -> int:
+        return int((time.monotonic() - debut) * 1000)
+
+    def echec(message: str) -> ResultatLecture:
+        return ResultatLecture(
+            statut=LectureSNMP.Statut.ECHEC,
+            compteur=None,
+            numero_serie_lu="",
+            message=message,
+            duree_ms=duree_ms(),
+        )
+
+    err_indication, err_status, err_index, var_binds = await requete(
+        (oid_compteur, oid_serie)
     )
-    duree_ms = int((time.monotonic() - debut) * 1000)
 
     if err_indication:
-        return ResultatLecture(
-            statut=LectureSNMP.Statut.ECHEC,
-            compteur=None,
-            numero_serie_lu="",
-            message=_message_erreur(err_indication),
-            duree_ms=duree_ms,
-        )
+        return echec(_message_erreur(err_indication))
 
     if err_status:
-        return ResultatLecture(
-            statut=LectureSNMP.Statut.ECHEC,
-            compteur=None,
-            numero_serie_lu="",
-            message=(
-                f"L'agent SNMP a répondu par une erreur : {err_status} "
-                f"(variable n°{err_index})."
-            ),
-            duree_ms=duree_ms,
-        )
+        # En SNMPv1, une seule variable absente fait échouer toute la requête
+        # (noSuchName). On relit alors le compteur et la série séparément.
+        counter_binds = ()
+        for candidat in (oid_compteur, f"{oid_compteur}.1"):
+            (
+                err_indication,
+                err_status,
+                err_index,
+                counter_binds,
+            ) = await requete((candidat,))
+            if err_indication:
+                return echec(_message_erreur(err_indication))
+            if not err_status:
+                break
+        else:
+            return echec(
+                "L'imprimante n'expose pas le compteur attendu "
+                f"({oid_compteur})."
+            )
+
+        serie_binds = ()
+        for candidat in (f"{oid_serie}.1", oid_serie, f"{oid_serie}.0"):
+            (
+                err_indication,
+                err_status,
+                err_index,
+                serie_binds,
+            ) = await requete((candidat,))
+            if not err_indication and not err_status:
+                break
+            serie_binds = ()
+
+        var_binds = tuple(counter_binds) + tuple(serie_binds)
 
     compteur: int | None = None
     numero_serie_lu = ""
@@ -131,7 +168,7 @@ async def _interroger_async(
                     compteur=None,
                     numero_serie_lu="",
                     message="La valeur du compteur SNMP n'est pas un entier.",
-                    duree_ms=duree_ms,
+                    duree_ms=duree_ms(),
                 )
         elif oid.startswith(oid_serie):
             numero_serie_lu = _valeur_texte(valeur)
@@ -145,7 +182,7 @@ async def _interroger_async(
                 "L'imprimante n'expose pas le compteur attendu "
                 f"({oid_compteur})."
             ),
-            duree_ms=duree_ms,
+            duree_ms=duree_ms(),
         )
 
     attendu = _normaliser_serie(numero_serie_attendu or "")
@@ -160,7 +197,7 @@ async def _interroger_async(
                 f"de série « {numero_serie_lu} », alors que la fiche attend "
                 f"« {numero_serie_attendu} »."
             ),
-            duree_ms=duree_ms,
+            duree_ms=duree_ms(),
         )
 
     return ResultatLecture(
@@ -168,7 +205,7 @@ async def _interroger_async(
         compteur=compteur,
         numero_serie_lu=numero_serie_lu,
         message="",
-        duree_ms=duree_ms,
+        duree_ms=duree_ms(),
     )
 
 
@@ -227,11 +264,12 @@ def lire_compteur(
             source=source,
         )
 
-    if investissement.snmp_version != "v2c":
+    if investissement.snmp_version not in ("v1", "v2c"):
         return _echec(
             investissement=investissement,
             message=(
-                "Seule la version SNMP v2c est prise en charge pour le moment."
+                "Seules les versions SNMP v1 et v2c sont prises en charge "
+                "pour le moment."
             ),
             source=source,
         )
@@ -252,6 +290,7 @@ def lire_compteur(
                 adresse_ip=str(investissement.adresse_ip),
                 port=investissement.snmp_port or 161,
                 community=community,
+                version=investissement.snmp_version,
                 oid_compteur=oid_compteur,
                 oid_serie=OID_SERIE_STANDARD,
                 timeout=timeout,

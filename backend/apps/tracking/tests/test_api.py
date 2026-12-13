@@ -354,6 +354,25 @@ class TrackingAPITestCase(TestCase):
         self.assertEqual(investissement.snmp_community, "public")
         self.assertEqual(investissement.departement_actuel_id, self.rh.pk)
 
+    def test_installer_un_equipement_accepte_snmp_v1(self):
+        investissement = self._creer_investissement_affecte("API-EQPT-V1")
+        self._authenticate(self.employe_rh)
+
+        response = self.client.post(
+            reverse("tracking:installation-equipement"),
+            {
+                "investissement_id": investissement.pk,
+                "adresse_ip": "192.168.40.18",
+                "snmp_actif": True,
+                "snmp_version": "v1",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        investissement.refresh_from_db()
+        self.assertEqual(investissement.snmp_version, "v1")
+
     def test_installer_un_equipement_refuse_un_autre_departement(self):
         investissement = self._creer_investissement_affecte("API-EQPT-AUTRE")
         self._authenticate(self.employe_fin)

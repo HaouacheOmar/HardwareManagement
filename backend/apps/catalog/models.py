@@ -227,7 +227,7 @@ class Investissement(TimeStampedModel):
     )
     snmp_version = models.CharField(
         max_length=4,
-        choices=(("v2c", "v2c"), ("v3", "v3")),
+        choices=(("v1", "v1"), ("v2c", "v2c"), ("v3", "v3")),
         default="v2c",
         verbose_name="Version SNMP",
     )

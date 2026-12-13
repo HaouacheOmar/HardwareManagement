@@ -847,6 +847,51 @@ class TrackingServiceTestCase(TestCase):
         self.assertEqual(lecture.compteur, 12500)
         self.assertEqual(lecture.numero_serie_lu, "sn-snmp-succes")
 
+    def test_lire_compteur_v1_relit_les_variables_separement(self):
+        investissement = self._equipement_snmp("SNMP-V1")
+        investissement.snmp_version = "v1"
+        investissement.numero_serie = "3UX10085"
+        investissement.save(update_fields=["snmp_version", "numero_serie"])
+
+        get_cmd = AsyncMock(
+            side_effect=[
+                # SNMPv1 : une variable absente fait échouer toute la requête.
+                (None, 2, 0, ()),
+                (
+                    None,
+                    0,
+                    0,
+                    (self._var_bind("1.3.6.1.2.1.43.10.2.1.4.1.1", 36166),),
+                ),
+                (
+                    None,
+                    0,
+                    0,
+                    (
+                        self._var_bind(
+                            "1.3.6.1.2.1.43.5.1.1.17.1", "3UX10085"
+                        ),
+                    ),
+                ),
+            ]
+        )
+
+        with patch.multiple(
+            "pysnmp.hlapi.v3arch.asyncio",
+            UdpTransportTarget=type(
+                "FauxTarget",
+                (),
+                {"create": AsyncMock(return_value=object())},
+            ),
+            get_cmd=get_cmd,
+        ):
+            lecture = snmp.lire_compteur(investissement=investissement)
+
+        self.assertEqual(lecture.statut, LectureSNMP.Statut.SUCCES)
+        self.assertEqual(lecture.compteur, 36166)
+        self.assertEqual(lecture.numero_serie_lu, "3UX10085")
+        self.assertEqual(get_cmd.await_count, 3)
+
     def test_lire_compteur_refuse_une_serie_differente(self):
         investissement = self._equipement_snmp("SNMP-SERIE-KO")
         var_binds = (
