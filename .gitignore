@@ -14,6 +14,7 @@ backend/staticfiles/
 backend/media/
 *.log
 *.sqlite3
+*.sqlite3.backup-*
 
 .vscode/
 .idea/
