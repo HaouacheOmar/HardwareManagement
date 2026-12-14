@@ -215,6 +215,7 @@ class AffectationDetailSerializer(serializers.ModelSerializer):
             "employe_operateur",
             "employe_transmetteur",
             "date_affectation",
+            "transporteur",
             "observation",
             "lignes",
         ]
@@ -235,6 +236,9 @@ class AffectationCreateSerializer(serializers.Serializer):
     employe_transmetteur_id = serializers.PrimaryKeyRelatedField(
         source="employe_transmetteur",
         queryset=Employe.objects.filter(est_actif=True),
+    )
+    transporteur = serializers.CharField(
+        max_length=255, required=False, allow_blank=True, allow_null=True
     )
     observation = serializers.CharField(
         max_length=500, required=False, allow_blank=True, allow_null=True
@@ -310,6 +314,7 @@ class DotationDetailSerializer(serializers.ModelSerializer):
             "employe_operateur",
             "employe_transmetteur",
             "date_dotation",
+            "transporteur",
             "observation",
             "lignes",
             "attributions",
@@ -388,6 +393,9 @@ class DotationCreateSerializer(serializers.Serializer):
     employe_transmetteur_id = serializers.PrimaryKeyRelatedField(
         source="employe_transmetteur",
         queryset=Employe.objects.filter(est_actif=True),
+    )
+    transporteur = serializers.CharField(
+        max_length=255, required=False, allow_blank=True, allow_null=True
     )
     observation = serializers.CharField(
         max_length=500, required=False, allow_blank=True, allow_null=True

@@ -52,6 +52,23 @@ class IsGestionnaireStockIT(BasePermission):
         )
 
 
+class IsStockOperatorIT(BasePermission):
+    """Opérations de stock : administrateur IT ou gestionnaire de stock IT."""
+
+    message = (
+        "Action réservée à l'administrateur ou au gestionnaire de stock du "
+        "service informatique."
+    )
+
+    def has_permission(self, request, view) -> bool:
+        user = request.user
+        return (
+            _is_active(user)
+            and user.role in (Role.ADMIN_IT, Role.GESTIONNAIRE_STOCK)
+            and _is_it_department(user)
+        )
+
+
 class IsSameDepartmentOrIT(BasePermission):
     """Un département ne voit que ses données ; l'IT voit tout."""
 

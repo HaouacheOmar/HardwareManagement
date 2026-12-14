@@ -40,6 +40,14 @@ class InventoryAPITestCase(TestCase):
             departement=cls.it,
             role=Role.GESTIONNAIRE_STOCK,
         )
+        cls.admin_it = Employe.objects.create_user(
+            email="admin.it@example.com",
+            password=STRONG_PASSWORD,
+            nom="Admin",
+            prenom="IT",
+            departement=cls.it,
+            role=Role.ADMIN_IT,
+        )
         cls.transmetteur = Employe.objects.create_user(
             email="transmetteur@example.com",
             password=STRONG_PASSWORD,
@@ -544,7 +552,7 @@ class InventoryAPITestCase(TestCase):
         self.assertEqual(periode_inversee.status_code, 400)
         self.assertEqual(periode_inversee.data["code"], "periode_invalide")
 
-    def test_liste_affectations_filtree_par_departement(self):
+    def test_liste_affectations_filtree_par_parametre_departement(self):
         payload = self._affectation_payload(prefix="API-DEPT-AFF")
         self._authenticate()
         self.client.post(
@@ -583,3 +591,48 @@ class InventoryAPITestCase(TestCase):
         )
 
         self.assertEqual(response.status_code, 400)
+
+    # ------------------------------------------------------------------
+    # Transporteur et droits administrateur IT
+    # ------------------------------------------------------------------
+
+    def test_admin_it_peut_creer_une_affectation_avec_transporteur(self):
+        payload = self._affectation_payload(prefix="API-ADMIN-AFF")
+        payload["transporteur"] = "Chronopost"
+        self._authenticate(self.admin_it)
+
+        response = self.client.post(
+            reverse("inventory:affectation-list-create"), payload, format="json"
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["transporteur"], "Chronopost")
+        affectation = Affectation.objects.get(pk=response.data["id"])
+        self.assertEqual(affectation.employe_operateur, self.admin_it)
+        self.assertEqual(affectation.transporteur, "Chronopost")
+
+    def test_admin_it_peut_creer_une_dotation_avec_transporteur(self):
+        payload = self._dotation_payload(quantite=1, prefix="API-ADMIN-DOT")
+        payload["transporteur"] = "Transports Martin"
+        self._authenticate(self.admin_it)
+
+        response = self.client.post(
+            reverse("inventory:dotation-list-create"), payload, format="json"
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["transporteur"], "Transports Martin")
+        dotation = Dotation.objects.get(pk=response.data["id"])
+        self.assertEqual(dotation.employe_operateur, self.admin_it)
+        self.assertEqual(dotation.transporteur, "Transports Martin")
+
+    def test_transporteur_est_facultatif(self):
+        payload = self._affectation_payload(prefix="API-SANS-TRANSPORTEUR")
+        self._authenticate()
+
+        response = self.client.post(
+            reverse("inventory:affectation-list-create"), payload, format="json"
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["transporteur"], "")

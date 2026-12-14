@@ -13,8 +13,8 @@ from rest_framework.views import APIView
 from apps.core.date_filters import parse_date_range
 from apps.core.pagination import PaginatedResponseMixin
 from apps.organization.permissions import (
-    IsGestionnaireStockIT,
     IsITDepartment,
+    IsStockOperatorIT,
 )
 
 from . import selectors, services
@@ -27,7 +27,6 @@ from .serializers import (
     DotationDetailSerializer,
 )
 from .tasks import generer_bon_affectation_pdf, generer_bon_dotation_pdf
-
 
 DATE_RANGE_PARAMETERS = [
     OpenApiParameter(
@@ -75,7 +74,7 @@ class ApprovisionnementListCreateAPIView(PaginatedResponseMixin, APIView):
 
     def get_permissions(self):
         if self.request.method == "POST":
-            return [IsAuthenticated(), IsGestionnaireStockIT()]
+            return [IsAuthenticated(), IsStockOperatorIT()]
         return [IsAuthenticated(), IsITDepartment()]
 
     @extend_schema(
@@ -136,7 +135,7 @@ class AffectationListCreateAPIView(PaginatedResponseMixin, APIView):
 
     def get_permissions(self):
         if self.request.method == "POST":
-            return [IsAuthenticated(), IsGestionnaireStockIT()]
+            return [IsAuthenticated(), IsStockOperatorIT()]
         return [IsAuthenticated()]
 
     @extend_schema(
@@ -224,7 +223,7 @@ class DotationListCreateAPIView(PaginatedResponseMixin, APIView):
 
     def get_permissions(self):
         if self.request.method == "POST":
-            return [IsAuthenticated(), IsGestionnaireStockIT()]
+            return [IsAuthenticated(), IsStockOperatorIT()]
         return [IsAuthenticated()]
 
     @extend_schema(

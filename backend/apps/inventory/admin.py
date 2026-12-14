@@ -59,6 +59,7 @@ class AffectationAdmin(admin.ModelAdmin):
         "employe_operateur",
         "employe_transmetteur",
         "date_affectation",
+        "transporteur",
     )
     list_filter = ("dept_destinataire", "date_affectation")
     search_fields = ("dept_destinataire__nom_departement", "employe_transmetteur__email")
@@ -75,6 +76,7 @@ class DotationAdmin(admin.ModelAdmin):
         "employe_operateur",
         "employe_transmetteur",
         "date_dotation",
+        "transporteur",
     )
     list_filter = ("dept_destinataire", "date_dotation")
     search_fields = ("dept_destinataire__nom_departement", "employe_transmetteur__email")

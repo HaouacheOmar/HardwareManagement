@@ -12,7 +12,7 @@ from rest_framework.views import APIView
 from apps.catalog.serializers import InvestissementDetailSerializer
 from apps.core.date_filters import parse_date_range
 from apps.core.pagination import PaginatedResponseMixin
-from apps.organization.permissions import IsActiveEmploye, IsGestionnaireStockIT
+from apps.organization.permissions import IsActiveEmploye, IsStockOperatorIT
 
 from . import selectors, services
 from .serializers import (
@@ -117,7 +117,7 @@ class InstallationConsommableDetailAPIView(APIView):
 class RetirerConsommableAPIView(APIView):
     """Clôture une installation et retire le consommable de l'équipement."""
 
-    permission_classes = [IsAuthenticated, IsGestionnaireStockIT]
+    permission_classes = [IsAuthenticated, IsStockOperatorIT]
 
     @extend_schema(
         summary="Retirer un consommable installé",
@@ -365,7 +365,7 @@ class RetourConsommableDetailAPIView(APIView):
 class DiagnostiquerRetourAPIView(APIView):
     """Clôt l'audit technique d'un retour et enregistre le verdict IT."""
 
-    permission_classes = [IsAuthenticated, IsGestionnaireStockIT]
+    permission_classes = [IsAuthenticated, IsStockOperatorIT]
 
     @extend_schema(
         summary="Diagnostiquer un retour de consommable",

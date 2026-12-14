@@ -68,10 +68,10 @@ def _assert_operateur_peut_agir(
 
     departement = getattr(operateur, "departement", None)
     if departement and departement.est_service_it:
-        if operateur.role != Role.GESTIONNAIRE_STOCK:
+        if operateur.role not in (Role.ADMIN_IT, Role.GESTIONNAIRE_STOCK):
             raise ServiceITRequisError(
-                "Cette action est réservée au gestionnaire de stock du service "
-                "informatique."
+                "Cette action est réservée à l'administrateur ou au gestionnaire "
+                "de stock du service informatique."
             )
         return
 

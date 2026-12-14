@@ -28,6 +28,11 @@
       <td><strong>Opérateur IT</strong><br>{{ dotation.employe_operateur.nom_complet }}</td>
       <td><strong>Transmetteur</strong><br>{{ dotation.employe_transmetteur.nom_complet }}</td>
     </tr>
+    {% if dotation.transporteur %}
+    <tr>
+      <td colspan="2"><strong>Transporteur</strong><br>{{ dotation.transporteur }}</td>
+    </tr>
+    {% endif %}
   </table>
 
   <table class="lignes">

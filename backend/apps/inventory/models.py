@@ -129,6 +129,9 @@ class Affectation(AuditRecordMixin, models.Model):
         verbose_name="employé transmetteur",
     )
     date_affectation = models.DateTimeField("date d'affectation", auto_now_add=True)
+    transporteur = models.CharField(
+        "transporteur", max_length=255, blank=True, default=""
+    )
     observation = models.CharField("observation", max_length=500, null=True, blank=True)
 
     investissements = models.ManyToManyField(
@@ -208,6 +211,9 @@ class Dotation(AuditRecordMixin, models.Model):
         verbose_name="employé transmetteur",
     )
     date_dotation = models.DateTimeField("date de dotation", auto_now_add=True)
+    transporteur = models.CharField(
+        "transporteur", max_length=255, blank=True, default=""
+    )
     observation = models.CharField("observation", max_length=500, null=True, blank=True)
 
     consommables_attribues = models.ManyToManyField(

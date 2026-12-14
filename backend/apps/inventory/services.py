@@ -239,6 +239,7 @@ def creer_affectation(
     employe_transmetteur: Employe,
     investissements: Iterable[Investissement],
     observation: str | None = None,
+    transporteur: str | None = None,
 ) -> Affectation:
     """Transfère des équipements du service IT vers un département (UC-04)."""
     _assert_it_operator(operateur_it)
@@ -282,6 +283,7 @@ def creer_affectation(
         dept_destinataire=dept_destinataire,
         employe_operateur=operateur_it,
         employe_transmetteur=employe_transmetteur,
+        transporteur=(transporteur or "").strip(),
         observation=observation,
     )
 
@@ -318,6 +320,7 @@ def creer_dotation(
     employe_transmetteur: Employe,
     lignes: Iterable[Mapping[str, Any]],
     observation: str | None = None,
+    transporteur: str | None = None,
 ) -> Dotation:
     """Distribue des consommables à un département (UC-05).
 
@@ -348,6 +351,7 @@ def creer_dotation(
         dept_destinataire=dept_destinataire,
         employe_operateur=operateur_it,
         employe_transmetteur=employe_transmetteur,
+        transporteur=(transporteur or "").strip(),
         observation=observation,
     )
 

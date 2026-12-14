@@ -53,6 +53,14 @@ class TrackingAPITestCase(TestCase):
             departement=cls.it,
             role=Role.GESTIONNAIRE_STOCK,
         )
+        cls.admin_it = Employe.objects.create_user(
+            email="admin.it@example.com",
+            password=STRONG_PASSWORD,
+            nom="Admin",
+            prenom="IT",
+            departement=cls.it,
+            role=Role.ADMIN_IT,
+        )
         cls.transmetteur = Employe.objects.create_user(
             email="transmetteur@example.com",
             password=STRONG_PASSWORD,
@@ -240,6 +248,62 @@ class TrackingAPITestCase(TestCase):
 
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.data["code"], "departement_incompatible")
+
+    def test_admin_it_peut_installer_un_consommable_pour_un_departement(self):
+        investissement = self._creer_investissement_affecte("API-ADMIN-CONS-INV")
+        consommable = self._creer_toner_dote("API-ADMIN-CONS-LOT")
+        self._authenticate(self.admin_it)
+
+        response = self.client.post(
+            reverse("tracking:installation-list-create"),
+            {
+                "consommable_id": consommable.pk,
+                "investissement_id": investissement.pk,
+                "compteur_inv_debut": 100,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        consommable.refresh_from_db()
+        self.assertEqual(consommable.statut, Consommable.Statut.INSTALLE)
+
+    def test_admin_it_peut_installer_un_equipement(self):
+        investissement = self._creer_investissement_affecte("API-ADMIN-EQPT")
+        self._authenticate(self.admin_it)
+
+        response = self.client.post(
+            reverse("tracking:installation-equipement"),
+            {
+                "investissement_id": investissement.pk,
+                "adresse_ip": "192.168.41.10",
+                "snmp_actif": True,
+                "snmp_version": "v1",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        investissement.refresh_from_db()
+        self.assertEqual(investissement.adresse_ip, "192.168.41.10")
+
+    def test_admin_it_peut_enregistrer_un_releve(self):
+        investissement = self._creer_investissement_affecte("API-ADMIN-RELEVE")
+        self._authenticate(self.admin_it)
+
+        response = self.client.post(
+            reverse("tracking:releve-compteur-list-create"),
+            {
+                "investissement_id": investissement.pk,
+                "date_debut_periode": "2026-02-01",
+                "date_fin_periode": "2026-02-28",
+                "compteur_debut": 0,
+                "compteur_fin": 1500,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
 
     def test_liste_des_consommables_limitee_au_departement(self):
         consommable_rh = self._creer_toner_dote("API-CONS-RH")
