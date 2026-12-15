@@ -76,8 +76,10 @@ OPERATION_NAMES: dict[tuple[str, str], str] = {
     ("GET", "dotation-detail"): "CONSULTE_DOTATION",
     ("POST", "approvisionnement-list-create"): "AJOUTE_APPROVISIONNEMENT",
     ("POST", "affectation-list-create"): "AJOUTE_AFFECTATION",
+    ("GET", "affectation-bon-pdf"): "GENERE_BON_AFFECTATION",
     ("POST", "affectation-bon-pdf"): "GENERE_BON_AFFECTATION",
     ("POST", "dotation-list-create"): "AJOUTE_DOTATION",
+    ("GET", "dotation-bon-pdf"): "GENERE_BON_DOTATION",
     ("POST", "dotation-bon-pdf"): "GENERE_BON_DOTATION",
     # Suivi d'exploitation
     ("GET", "installation-list-create"): "LISTE_INSTALLATIONS",

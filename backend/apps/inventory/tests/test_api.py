@@ -1,6 +1,8 @@
 """Tests d'intégration REST des mouvements de stock."""
 
+import tempfile
 from datetime import date, datetime
+from pathlib import Path
 from unittest.mock import patch
 
 from django.test import TestCase
@@ -344,7 +346,7 @@ class InventoryAPITestCase(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["count"], 0)
 
-    def test_pdf_affectation_est_planifie(self):
+    def test_pdf_affectation_est_telecharge(self):
         payload = self._affectation_payload(prefix="API-AFF-PDF")
         self._authenticate()
         created = self.client.post(
@@ -352,16 +354,27 @@ class InventoryAPITestCase(TestCase):
         )
         affectation_id = created.data["id"]
 
-        with patch(
-            "apps.inventory.views.generer_bon_affectation_pdf.delay"
-        ) as delay:
-            delay.return_value.id = "tache-affectation"
-            response = self.client.get(
-                reverse("inventory:affectation-bon-pdf", args=[affectation_id])
-            )
+        with tempfile.TemporaryDirectory() as directory:
+            pdf_path = Path(directory) / "bon-affectation.pdf"
+            pdf_path.write_bytes(b"%PDF-1.4 bon affectation")
+            with patch(
+                "apps.inventory.views.generer_bon_affectation_pdf",
+                return_value=str(pdf_path),
+            ) as generate:
+                response = self.client.get(
+                    reverse("inventory:affectation-bon-pdf", args=[affectation_id])
+                )
+                content = b"".join(response.streaming_content)
+                response.close()
 
-        self.assertEqual(response.status_code, 202)
-        delay.assert_called_once_with(affectation_id)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/pdf")
+        self.assertIn(
+            f"bon-affectation-{affectation_id}.pdf",
+            response["Content-Disposition"],
+        )
+        self.assertEqual(content, b"%PDF-1.4 bon affectation")
+        generate.assert_called_once_with(affectation_id)
 
     def test_pdf_affectation_introuvable(self):
         self._authenticate()
@@ -460,7 +473,7 @@ class InventoryAPITestCase(TestCase):
 
         self.assertEqual(response.status_code, 400)
 
-    def test_pdf_dotation_est_planifie(self):
+    def test_pdf_dotation_est_telecharge(self):
         payload = self._dotation_payload(quantite=1, prefix="API-DOT-PDF")
         self._authenticate()
         created = self.client.post(
@@ -468,14 +481,27 @@ class InventoryAPITestCase(TestCase):
         )
         dotation_id = created.data["id"]
 
-        with patch("apps.inventory.views.generer_bon_dotation_pdf.delay") as delay:
-            delay.return_value.id = "tache-dotation"
-            response = self.client.get(
-                reverse("inventory:dotation-bon-pdf", args=[dotation_id])
-            )
+        with tempfile.TemporaryDirectory() as directory:
+            pdf_path = Path(directory) / "bon-dotation.pdf"
+            pdf_path.write_bytes(b"%PDF-1.4 bon dotation")
+            with patch(
+                "apps.inventory.views.generer_bon_dotation_pdf",
+                return_value=str(pdf_path),
+            ) as generate:
+                response = self.client.get(
+                    reverse("inventory:dotation-bon-pdf", args=[dotation_id])
+                )
+                content = b"".join(response.streaming_content)
+                response.close()
 
-        self.assertEqual(response.status_code, 202)
-        delay.assert_called_once_with(dotation_id)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/pdf")
+        self.assertIn(
+            f"bon-dotation-{dotation_id}.pdf",
+            response["Content-Disposition"],
+        )
+        self.assertEqual(content, b"%PDF-1.4 bon dotation")
+        generate.assert_called_once_with(dotation_id)
 
     # ------------------------------------------------------------------
     # Filtres par plage de dates

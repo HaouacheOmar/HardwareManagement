@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from django.http import Http404
+from pathlib import Path
+
+from django.http import FileResponse, Http404
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.exceptions import ValidationError as DRFValidationError
@@ -67,6 +69,23 @@ def _get_or_404(instance, message: str):
     if instance is None:
         raise Http404(message)
     return instance
+
+
+def _bon_file_response(path_value: str, *, base_filename: str) -> FileResponse:
+    """Renvoie le bon généré en pièce jointe téléchargeable."""
+    path = Path(path_value)
+    if not path.exists():
+        raise Http404("Bon introuvable.")
+
+    is_pdf = path.suffix.lower() == ".pdf"
+    filename = f"{base_filename}.pdf" if is_pdf else f"{base_filename}.html"
+    content_type = "application/pdf" if is_pdf else "text/html; charset=utf-8"
+    return FileResponse(
+        path.open("rb"),
+        as_attachment=True,
+        filename=filename,
+        content_type=content_type,
+    )
 
 
 class ApprovisionnementListCreateAPIView(PaginatedResponseMixin, APIView):
@@ -194,13 +213,13 @@ class AffectationDetailAPIView(APIView):
 
 
 class AffectationBonPDFAPIView(APIView):
-    """Déclenche la génération asynchrone du PDF d'un bon d'affectation."""
+    """Génère et télécharge le PDF d'un bon d'affectation."""
 
     permission_classes = [IsAuthenticated]
 
     @extend_schema(
-        summary="Générer le PDF d'un bon d'affectation",
-        responses={202: None},
+        summary="Télécharger le PDF d'un bon d'affectation",
+        responses={200: bytes},
         tags=["Mouvements - Affectations"],
     )
     def get(self, request, pk: int):
@@ -208,13 +227,10 @@ class AffectationBonPDFAPIView(APIView):
             selectors.get_affectation_by_id(affectation_id=pk, user=request.user),
             "Affectation introuvable.",
         )
-        result = generer_bon_affectation_pdf.delay(pk)
-        return Response(
-            {
-                "detail": "La génération du bon d'affectation est en cours.",
-                "tache_id": str(result.id),
-            },
-            status=status.HTTP_202_ACCEPTED,
+        path = generer_bon_affectation_pdf(pk)
+        return _bon_file_response(
+            path,
+            base_filename=f"bon-affectation-{pk}",
         )
 
 
@@ -282,13 +298,13 @@ class DotationDetailAPIView(APIView):
 
 
 class DotationBonPDFAPIView(APIView):
-    """Déclenche la génération asynchrone du PDF d'un bon de dotation."""
+    """Génère et télécharge le PDF d'un bon de dotation."""
 
     permission_classes = [IsAuthenticated]
 
     @extend_schema(
-        summary="Générer le PDF d'un bon de dotation",
-        responses={202: None},
+        summary="Télécharger le PDF d'un bon de dotation",
+        responses={200: bytes},
         tags=["Mouvements - Dotations"],
     )
     def get(self, request, pk: int):
@@ -296,11 +312,8 @@ class DotationBonPDFAPIView(APIView):
             selectors.get_dotation_by_id(dotation_id=pk, user=request.user),
             "Dotation introuvable.",
         )
-        result = generer_bon_dotation_pdf.delay(pk)
-        return Response(
-            {
-                "detail": "La génération du bon de dotation est en cours.",
-                "tache_id": str(result.id),
-            },
-            status=status.HTTP_202_ACCEPTED,
+        path = generer_bon_dotation_pdf(pk)
+        return _bon_file_response(
+            path,
+            base_filename=f"bon-dotation-{pk}",
         )

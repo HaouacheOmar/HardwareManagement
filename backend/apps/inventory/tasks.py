@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import logging
+import os
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 
 from celery import shared_task
@@ -15,30 +19,116 @@ from apps.catalog.models import TypeConsommable, TypeInvestissement
 logger = logging.getLogger(__name__)
 
 
-def _render_document(*, template_name: str, context: dict, filename: str) -> str:
-    """Rend un bon au format PDF, avec repli HTML si WeasyPrint est indisponible.
+def _browser_candidates() -> list[str]:
+    """Navigateurs Chromium capables d'imprimer un HTML en PDF (repli Windows)."""
+    candidates: list[str] = []
+    configured = os.getenv("PDF_BROWSER_PATH", "").strip()
+    if configured:
+        candidates.append(configured)
 
-    L'absence des bibliothèques natives de WeasyPrint ne doit jamais faire
-    échouer la tâche : le bordereau HTML reste consultable et imprimable.
+    if os.name == "nt":
+        for base in (
+            os.getenv("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
+            os.getenv("PROGRAMFILES", r"C:\Program Files"),
+            os.getenv("LOCALAPPDATA", ""),
+        ):
+            if not base:
+                continue
+            candidates.extend(
+                [
+                    os.path.join(base, "Microsoft", "Edge", "Application", "msedge.exe"),
+                    os.path.join(base, "Google", "Chrome", "Application", "chrome.exe"),
+                ]
+            )
+
+    for executable in (
+        "msedge",
+        "microsoft-edge",
+        "google-chrome",
+        "chrome",
+        "chromium",
+        "chromium-browser",
+    ):
+        found = shutil.which(executable)
+        if found:
+            candidates.append(found)
+
+    # Conserve l'ordre tout en supprimant les doublons.
+    return list(dict.fromkeys(candidates))
+
+
+def _render_pdf_with_browser(html: str, pdf_path: Path) -> bool:
+    """Convertit le bordereau HTML en PDF via un navigateur Chromium headless."""
+    browser = next((path for path in _browser_candidates() if Path(path).exists()), None)
+    if browser is None:
+        return False
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        html_path = Path(temp_dir) / "bon.html"
+        html_path.write_text(html, encoding="utf-8")
+        profile_dir = Path(temp_dir) / "profile"
+
+        pdf_path.unlink(missing_ok=True)
+        command = [
+            browser,
+            "--headless",
+            "--disable-gpu",
+            "--no-pdf-header-footer",
+            f"--user-data-dir={profile_dir}",
+            f"--print-to-pdf={pdf_path}",
+            html_path.as_uri(),
+        ]
+        try:
+            subprocess.run(
+                command,
+                check=False,
+                capture_output=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.warning("Repli navigateur impossible pour le bon PDF : %s", exc)
+            pdf_path.unlink(missing_ok=True)
+            return False
+
+    if pdf_path.exists() and pdf_path.stat().st_size > 0:
+        return True
+    pdf_path.unlink(missing_ok=True)
+    return False
+
+
+def _render_document(*, template_name: str, context: dict, filename: str) -> str:
+    """Rend un bon au format PDF, avec replis navigateur puis HTML.
+
+    WeasyPrint est privilégié lorsqu'il est disponible. Sur les postes Windows
+    où ses bibliothèques natives manquent, un navigateur Chromium headless
+    (Edge/Chrome) produit le PDF. En dernier recours, le bordereau HTML reste
+    consultable et imprimable.
     """
     html = render_to_string(template_name, context)
     output_dir = Path(settings.MEDIA_ROOT) / "bons"
     output_dir.mkdir(parents=True, exist_ok=True)
+    pdf_path = output_dir / f"{filename}.pdf"
+    pdf_path.unlink(missing_ok=True)
 
     try:
         from weasyprint import HTML
-    except Exception:  # pragma: no cover - dépend des bibliothèques système
-        html_path = output_dir / f"{filename}.html"
-        html_path.write_text(html, encoding="utf-8")
-        logger.warning(
-            "WeasyPrint indisponible : bordereau HTML généré à la place (%s).",
-            html_path,
-        )
-        return str(html_path)
 
-    pdf_path = output_dir / f"{filename}.pdf"
-    HTML(string=html, base_url=str(settings.BASE_DIR)).write_pdf(str(pdf_path))
-    return str(pdf_path)
+        HTML(string=html, base_url=str(settings.BASE_DIR)).write_pdf(str(pdf_path))
+        if pdf_path.exists() and pdf_path.stat().st_size > 0:
+            return str(pdf_path)
+    except Exception as exc:  # pragma: no cover - dépend des bibliothèques système
+        logger.warning("WeasyPrint indisponible pour le bon PDF : %s", exc)
+
+    if _render_pdf_with_browser(html, pdf_path):
+        return str(pdf_path)
+
+    html_path = output_dir / f"{filename}.html"
+    html_path.write_text(html, encoding="utf-8")
+    logger.warning(
+        "Aucun moteur PDF disponible : bordereau HTML généré à la place (%s).",
+        html_path,
+    )
+    return str(html_path)
 
 
 @shared_task
@@ -61,7 +151,7 @@ def generer_bon_affectation_pdf(affectation_id: int) -> str:
     return _render_document(
         template_name="inventory/bon_affectation.html",
         context={"affectation": affectation},
-        filename=f"affectation-{affectation_id}",
+        filename=f"bon-affectation-{affectation_id}",
     )
 
 
@@ -86,7 +176,7 @@ def generer_bon_dotation_pdf(dotation_id: int) -> str:
     return _render_document(
         template_name="inventory/bon_dotation.html",
         context={"dotation": dotation},
-        filename=f"dotation-{dotation_id}",
+        filename=f"bon-dotation-{dotation_id}",
     )
 
 
