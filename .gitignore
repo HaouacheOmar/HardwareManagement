@@ -12,6 +12,7 @@ __pycache__/
 
 backend/staticfiles/
 backend/media/
+backend/logs/*.txt
 *.log
 *.sqlite3
 *.sqlite3.backup-*

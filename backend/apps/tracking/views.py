@@ -23,10 +23,12 @@ from .serializers import (
     LireCompteurSNMPSerializer,
     ReleveCompteurCreateSerializer,
     ReleveCompteurDetailSerializer,
+    ResultatTestSNMPSerializer,
     RetirerConsommableSerializer,
     RetourConsommableCreateSerializer,
     RetourConsommableDetailSerializer,
     RetourDiagnosticSerializer,
+    TesterConnexionSNMPSerializer,
 )
 
 DATE_RANGE_PARAMETERS = [
@@ -170,6 +172,40 @@ class InstallerEquipementAPIView(APIView):
         )
         return Response(
             InvestissementDetailSerializer(investissement).data,
+            status=status.HTTP_200_OK,
+        )
+
+
+class TesterConnexionSNMPAPIView(APIView):
+    """Teste la communication SNMP d'un équipement lors de son installation."""
+
+    permission_classes = [IsAuthenticated, IsActiveEmploye]
+
+    @extend_schema(
+        summary="Tester la connexion SNMP d'un équipement",
+        request=TesterConnexionSNMPSerializer,
+        responses={200: ResultatTestSNMPSerializer},
+        tags=["Suivi - Installations"],
+    )
+    def post(self, request):
+        serializer = TesterConnexionSNMPSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        validated = serializer.validated_data
+
+        kwargs = {
+            "operateur": request.user,
+            "investissement": validated["investissement"],
+            "snmp_port": validated.get("snmp_port"),
+            "snmp_version": validated.get("snmp_version"),
+            "snmp_community": validated.get("snmp_community", ""),
+            "snmp_oid_compteur": validated.get("snmp_oid_compteur"),
+        }
+        if "adresse_ip" in validated:
+            kwargs["adresse_ip"] = validated["adresse_ip"]
+
+        resultat = services.tester_connexion_snmp(**kwargs)
+        return Response(
+            ResultatTestSNMPSerializer(resultat).data,
             status=status.HTTP_200_OK,
         )
 

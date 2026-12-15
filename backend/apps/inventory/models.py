@@ -122,16 +122,10 @@ class Affectation(AuditRecordMixin, models.Model):
         related_name="affectations_operees",
         verbose_name="opérateur IT",
     )
-    employe_transmetteur = models.ForeignKey(
-        Employe,
-        on_delete=models.PROTECT,
-        related_name="affectations_transmises",
-        verbose_name="employé transmetteur",
+    employe_transmetteur = models.CharField(
+        "employé transmetteur", max_length=255, default=""
     )
     date_affectation = models.DateTimeField("date d'affectation", auto_now_add=True)
-    transporteur = models.CharField(
-        "transporteur", max_length=255, blank=True, default=""
-    )
     observation = models.CharField("observation", max_length=500, null=True, blank=True)
 
     investissements = models.ManyToManyField(
@@ -204,16 +198,10 @@ class Dotation(AuditRecordMixin, models.Model):
         related_name="dotations_operees",
         verbose_name="opérateur IT",
     )
-    employe_transmetteur = models.ForeignKey(
-        Employe,
-        on_delete=models.PROTECT,
-        related_name="dotations_transmises",
-        verbose_name="employé transmetteur",
+    employe_transmetteur = models.CharField(
+        "employé transmetteur", max_length=255, default=""
     )
     date_dotation = models.DateTimeField("date de dotation", auto_now_add=True)
-    transporteur = models.CharField(
-        "transporteur", max_length=255, blank=True, default=""
-    )
     observation = models.CharField("observation", max_length=500, null=True, blank=True)
 
     consommables_attribues = models.ManyToManyField(

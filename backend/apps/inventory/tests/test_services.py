@@ -128,7 +128,7 @@ class InventoryServiceTestCase(TestCase):
             operateur_it=self.gestionnaire,
             dept_source=self.it,
             dept_destinataire=self.rh,
-            employe_transmetteur=self.transmetteur,
+            employe_transmetteur="Karim Bensalem",
             investissements=investissements,
         )
 
@@ -240,7 +240,7 @@ class InventoryServiceTestCase(TestCase):
                 operateur_it=self.gestionnaire,
                 dept_source=self.rh,
                 dept_destinataire=self.fin,
-                employe_transmetteur=self.transmetteur,
+                employe_transmetteur="Karim Bensalem",
                 investissements=[investissement],
             )
 
@@ -253,7 +253,7 @@ class InventoryServiceTestCase(TestCase):
                 operateur_it=self.gestionnaire,
                 dept_source=self.it,
                 dept_destinataire=self.fin,
-                employe_transmetteur=self.transmetteur,
+                employe_transmetteur="Karim Bensalem",
                 investissements=[investissement],
             )
 
@@ -266,7 +266,7 @@ class InventoryServiceTestCase(TestCase):
                 operateur_it=self.gestionnaire,
                 dept_source=self.it,
                 dept_destinataire=self.rh,
-                employe_transmetteur=self.transmetteur,
+                employe_transmetteur="Karim Bensalem",
                 investissements=[investissement, investissement],
             )
 
@@ -279,7 +279,7 @@ class InventoryServiceTestCase(TestCase):
                 operateur_it=self.gestionnaire,
                 dept_source=self.it,
                 dept_destinataire=self.it,
-                employe_transmetteur=self.transmetteur,
+                employe_transmetteur="Karim Bensalem",
                 investissements=[investissement],
             )
 
@@ -295,7 +295,7 @@ class InventoryServiceTestCase(TestCase):
             operateur_it=self.gestionnaire,
             dept_source=self.it,
             dept_destinataire=self.rh,
-            employe_transmetteur=self.transmetteur,
+            employe_transmetteur="Karim Bensalem",
             lignes=[
                 {
                     "type_consommable": self.type_cons,
@@ -323,7 +323,7 @@ class InventoryServiceTestCase(TestCase):
                 operateur_it=self.gestionnaire,
                 dept_source=self.it,
                 dept_destinataire=self.rh,
-                employe_transmetteur=self.transmetteur,
+                employe_transmetteur="Karim Bensalem",
                 lignes=[
                     {
                         "type_consommable": self.type_cons,
@@ -345,7 +345,7 @@ class InventoryServiceTestCase(TestCase):
             operateur_it=self.gestionnaire,
             dept_source=self.it,
             dept_destinataire=self.rh,
-            employe_transmetteur=self.transmetteur,
+            employe_transmetteur="Karim Bensalem",
             lignes=[
                 {
                     "type_consommable": self.type_cons_non_tracable,
@@ -377,7 +377,7 @@ class InventoryServiceTestCase(TestCase):
                 operateur_it=self.gestionnaire,
                 dept_source=self.it,
                 dept_destinataire=self.rh,
-                employe_transmetteur=self.transmetteur,
+                employe_transmetteur="Karim Bensalem",
                 lignes=[
                     {
                         "type_consommable": autre_type,
@@ -393,7 +393,7 @@ class InventoryServiceTestCase(TestCase):
                 operateur_it=self.gestionnaire,
                 dept_source=self.rh,
                 dept_destinataire=self.fin,
-                employe_transmetteur=self.transmetteur,
+                employe_transmetteur="Karim Bensalem",
                 lignes=[
                     {
                         "type_consommable": self.type_cons_non_tracable,
@@ -409,7 +409,7 @@ class InventoryServiceTestCase(TestCase):
             operateur_it=self.gestionnaire,
             dept_source=self.it,
             dept_destinataire=self.rh,
-            employe_transmetteur=self.transmetteur,
+            employe_transmetteur="Karim Bensalem",
             lignes=[
                 {
                     "type_consommable": self.type_cons,
@@ -424,7 +424,7 @@ class InventoryServiceTestCase(TestCase):
                 operateur_it=self.gestionnaire,
                 dept_source=self.it,
                 dept_destinataire=self.fin,
-                employe_transmetteur=self.transmetteur,
+                employe_transmetteur="Karim Bensalem",
                 lignes=[
                     {
                         "type_consommable": self.type_cons,
@@ -447,7 +447,7 @@ class InventoryServiceTestCase(TestCase):
             operateur_it=self.gestionnaire,
             dept_source=self.it,
             dept_destinataire=self.fin,
-            employe_transmetteur=self.transmetteur,
+            employe_transmetteur="Karim Bensalem",
             investissements=[investissement_fin],
         )
 

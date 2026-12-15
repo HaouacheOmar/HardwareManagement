@@ -81,7 +81,6 @@ def _base_affectation_queryset() -> QuerySet[Affectation]:
         "dept_source",
         "dept_destinataire",
         "employe_operateur",
-        "employe_transmetteur",
     ).prefetch_related(
         Prefetch("lignes", queryset=_lignes_affectation_queryset()),
     )
@@ -132,7 +131,6 @@ def _base_dotation_queryset() -> QuerySet[Dotation]:
         "dept_source",
         "dept_destinataire",
         "employe_operateur",
-        "employe_transmetteur",
     ).prefetch_related(
         Prefetch("lignes", queryset=_lignes_dotation_queryset()),
         Prefetch("attributions", queryset=_attributions_dotation_queryset()),

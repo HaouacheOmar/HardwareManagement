@@ -144,7 +144,7 @@ class TrackingAPITestCase(TestCase):
             operateur_it=self.gestionnaire,
             dept_source=self.it,
             dept_destinataire=dept or self.rh,
-            employe_transmetteur=self.transmetteur,
+            employe_transmetteur="Karim Bensalem",
             investissements=[investissement],
         )
         investissement.refresh_from_db()
@@ -165,7 +165,7 @@ class TrackingAPITestCase(TestCase):
             operateur_it=self.gestionnaire,
             dept_source=self.it,
             dept_destinataire=dept or self.rh,
-            employe_transmetteur=self.transmetteur,
+            employe_transmetteur="Karim Bensalem",
             lignes=[
                 {
                     "type_consommable": self.type_cons,
@@ -514,6 +514,89 @@ class TrackingAPITestCase(TestCase):
         self.assertFalse(investissement.snmp_actif)
         self.assertEqual(investissement.snmp_community, "secret")
 
+    def test_modifier_installation_equipement_apres_changement_reseau(self):
+        investissement = self._creer_investissement_affecte("API-EQPT-MODIF")
+        investissement.adresse_ip = "192.168.1.50"
+        investissement.snmp_actif = True
+        investissement.snmp_community = "private-net"
+        investissement.snmp_port = 161
+        investissement.snmp_version = "v2c"
+        investissement.save()
+        self._authenticate(self.employe_rh)
+
+        response = self.client.post(
+            reverse("tracking:installation-equipement"),
+            {
+                "investissement_id": investissement.pk,
+                "adresse_ip": "10.50.0.25",
+                "snmp_actif": True,
+                "snmp_port": 1161,
+                "snmp_version": "v1",
+                "snmp_community": "",
+                "snmp_oid_compteur": "1.3.6.1.4.1.11.2.3.9.4.2.1.4.1.2.6.0",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        investissement.refresh_from_db()
+        self.assertEqual(investissement.adresse_ip, "10.50.0.25")
+        self.assertEqual(investissement.snmp_port, 1161)
+        self.assertEqual(investissement.snmp_version, "v1")
+        self.assertEqual(investissement.snmp_community, "private-net")
+        self.assertEqual(
+            investissement.snmp_oid_compteur,
+            "1.3.6.1.4.1.11.2.3.9.4.2.1.4.1.2.6.0",
+        )
+
+    def test_tester_connexion_snmp_endpoint_succes(self):
+        investissement = self._creer_investissement_affecte("API-TEST-SNMP-OK")
+        self._authenticate(self.employe_rh)
+
+        resultat = snmp.ResultatTestSNMP(
+            statut=LectureSNMP.Statut.SUCCES,
+            message="Connexion SNMP établie : l'équipement répond et expose son compteur.",
+            duree_ms=34,
+            compteur=8900,
+            numero_serie_lu="SN-API-TEST-SNMP-OK",
+        )
+        with patch("apps.tracking.snmp.tester_connexion", return_value=resultat) as mock_test:
+            response = self.client.post(
+                reverse("tracking:installation-equipement-tester-snmp"),
+                {
+                    "investissement_id": investissement.pk,
+                    "adresse_ip": "10.10.20.30",
+                    "snmp_port": 161,
+                    "snmp_version": "v2c",
+                    "snmp_community": "public",
+                },
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["statut"], "SUCCES")
+        self.assertEqual(response.data["compteur"], 8900)
+        self.assertEqual(response.data["duree_ms"], 34)
+        self.assertEqual(mock_test.call_args.kwargs["adresse_ip"], "10.10.20.30")
+
+    def test_tester_connexion_snmp_endpoint_refuse_autre_departement(self):
+        investissement = self._creer_investissement_affecte(
+            "API-TEST-SNMP-FIN", dept=self.fin
+        )
+        self._authenticate(self.employe_rh)
+
+        response = self.client.post(
+            reverse("tracking:installation-equipement-tester-snmp"),
+            {
+                "investissement_id": investissement.pk,
+                "adresse_ip": "10.10.20.31",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data["code"], "departement_incompatible")
+
     # ------------------------------------------------------------------
     # Relevés de compteurs
     # ------------------------------------------------------------------
@@ -803,7 +886,9 @@ class TrackingAPITestCase(TestCase):
         self.assertIn("consommable_id", response.data)
 
     def test_consulter_un_retour(self):
-        consommable = self._creer_toner_dote("API-RETOUR-DETAIL")
+        investissement, consommable, installation = self._preparer_installation(
+            "API-RETOUR-DETAIL", compteur=5000
+        )
         retour = services.declarer_retour_consommable(
             declarant=self.employe_rh,
             type_consommable=self.type_cons,
@@ -819,6 +904,15 @@ class TrackingAPITestCase(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["id"], retour.pk)
+        self.assertIsNotNone(response.data["installation_active"])
+        self.assertEqual(
+            response.data["installation_active"]["investissement_id"],
+            investissement.pk,
+        )
+        self.assertEqual(
+            response.data["installation_active"]["compteur_inv_debut"],
+            installation.compteur_inv_debut,
+        )
 
     def test_diagnostiquer_un_retour(self):
         _, consommable, installation = self._preparer_installation(

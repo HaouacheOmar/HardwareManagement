@@ -13,13 +13,16 @@ from dataclasses import dataclass
 
 from django.conf import settings
 
-from apps.catalog.models import Investissement
+from apps.catalog.models import Investissement, TypeInvestissement
 
 from .models import LectureSNMP
 
 # Printer MIB (RFC 3805) : compteur total et numéro de série constructeur.
 OID_COMPTEUR_STANDARD = "1.3.6.1.2.1.43.10.2.1.4.1.1"
 OID_SERIE_STANDARD = "1.3.6.1.2.1.43.5.1.1.17"
+# MIB-II (RFC 1213) : description et nom système pour tout équipement réseau SNMP.
+OID_SYS_DESCR = "1.3.6.1.2.1.1.1.0"
+OID_SYS_NAME = "1.3.6.1.2.1.1.5.0"
 
 TIMEOUT_PAR_DEFAUT = 2.0
 RETRIES_PAR_DEFAUT = 1
@@ -34,6 +37,19 @@ class ResultatLecture:
     numero_serie_lu: str
     message: str
     duree_ms: int
+
+
+@dataclass(frozen=True)
+class ResultatTestSNMP:
+    """Résultat d'un test de connectivité SNMP, sans persistance en base."""
+
+    statut: str
+    message: str
+    duree_ms: int
+    compteur: int | None = None
+    numero_serie_lu: str = ""
+    sys_descr: str = ""
+    sys_name: str = ""
 
 
 def _valeur_texte(valeur) -> str:
@@ -209,6 +225,99 @@ async def _interroger_async(
     )
 
 
+async def _tester_mib2_async(
+    *,
+    adresse_ip: str,
+    port: int,
+    community: str,
+    version: str,
+    timeout: float,
+    retries: int,
+) -> ResultatTestSNMP:
+    """Vérifie la communication SNMP via les OID standards MIB-II (sysDescr/sysName)."""
+    from pysnmp.hlapi.v3arch.asyncio import (
+        CommunityData,
+        ContextData,
+        EndOfMibView,
+        NoSuchInstance,
+        NoSuchObject,
+        ObjectIdentity,
+        ObjectType,
+        SnmpEngine,
+        UdpTransportTarget,
+        get_cmd,
+    )
+
+    mp_model = 0 if version == "v1" else 1
+    debut = time.monotonic()
+    engine = SnmpEngine()
+    transport = await UdpTransportTarget.create(
+        (adresse_ip, port), timeout=timeout, retries=retries
+    )
+    authentification = CommunityData(community, mpModel=mp_model)
+
+    def duree_ms() -> int:
+        return int((time.monotonic() - debut) * 1000)
+
+    def echec(message: str) -> ResultatTestSNMP:
+        return ResultatTestSNMP(
+            statut=LectureSNMP.Statut.ECHEC,
+            message=message,
+            duree_ms=duree_ms(),
+        )
+
+    err_indication, err_status, _, var_binds = await get_cmd(
+        engine,
+        authentification,
+        transport,
+        ContextData(),
+        ObjectType(ObjectIdentity(OID_SYS_DESCR)),
+        ObjectType(ObjectIdentity(OID_SYS_NAME)),
+    )
+    if err_indication:
+        return echec(_message_erreur(err_indication))
+
+    if err_status:
+        err_indication, err_status, _, var_binds = await get_cmd(
+            engine,
+            authentification,
+            transport,
+            ContextData(),
+            ObjectType(ObjectIdentity(OID_SYS_DESCR)),
+        )
+        if err_indication:
+            return echec(_message_erreur(err_indication))
+        if err_status:
+            return echec(
+                "L'équipement ne répond pas aux requêtes SNMP standard (MIB-II)."
+            )
+
+    sys_descr = ""
+    sys_name = ""
+    for var_bind in var_binds:
+        oid = str(var_bind[0])
+        valeur = var_bind[1]
+        if isinstance(valeur, (NoSuchInstance, NoSuchObject, EndOfMibView)):
+            continue
+        if oid.startswith(OID_SYS_DESCR):
+            sys_descr = _valeur_texte(valeur)
+        elif oid.startswith(OID_SYS_NAME):
+            sys_name = _valeur_texte(valeur)
+
+    if not sys_descr and not sys_name:
+        return echec(
+            "L'équipement n'a renvoyé aucune information SNMP exploitable."
+        )
+
+    return ResultatTestSNMP(
+        statut=LectureSNMP.Statut.SUCCES,
+        message="Connexion SNMP établie : l'équipement répond sur le réseau.",
+        duree_ms=duree_ms(),
+        sys_descr=sys_descr,
+        sys_name=sys_name,
+    )
+
+
 def _enregistrer(
     *,
     investissement: Investissement,
@@ -244,6 +353,34 @@ def _echec(
     )
 
 
+def _executer_snmp(coro, fallback_cls):
+    """Exécute une coroutine SNMP et capture les erreurs système ou de dépendance."""
+    try:
+        return asyncio.run(coro)
+    except ModuleNotFoundError:  # dépendance pysnmp absente de l'environnement
+        return fallback_cls(
+            statut=LectureSNMP.Statut.ECHEC,
+            message=(
+                "La bibliothèque pysnmp n'est pas installée sur le serveur. "
+                "Installez-la avec « pip install pysnmp »."
+            ),
+            duree_ms=0,
+        )
+    except Exception as exc:  # noqa: BLE001 - on journalise l'échec brut
+        return fallback_cls(
+            statut=LectureSNMP.Statut.ECHEC,
+            message=f"Erreur SNMP : {exc}",
+            duree_ms=0,
+        )
+
+
+def _parametres_snmp_defaut():
+    timeout = float(getattr(settings, "SNMP_TIMEOUT", TIMEOUT_PAR_DEFAUT))
+    retries = int(getattr(settings, "SNMP_RETRIES", RETRIES_PAR_DEFAUT))
+    default_community = getattr(settings, "SNMP_DEFAULT_COMMUNITY", "public")
+    return timeout, retries, default_community
+
+
 def lire_compteur(
     *,
     investissement: Investissement,
@@ -274,54 +411,132 @@ def lire_compteur(
             source=source,
         )
 
-    community = (
-        investissement.snmp_community
-        or getattr(settings, "SNMP_DEFAULT_COMMUNITY", "public")
-    )
+    timeout, retries, default_community = _parametres_snmp_defaut()
+    community = investissement.snmp_community or default_community
     oid_compteur = (
         investissement.snmp_oid_compteur or OID_COMPTEUR_STANDARD
     )
-    timeout = float(getattr(settings, "SNMP_TIMEOUT", TIMEOUT_PAR_DEFAUT))
-    retries = int(getattr(settings, "SNMP_RETRIES", RETRIES_PAR_DEFAUT))
 
-    try:
-        resultat = asyncio.run(
-            _interroger_async(
-                adresse_ip=str(investissement.adresse_ip),
-                port=investissement.snmp_port or 161,
-                community=community,
-                version=investissement.snmp_version,
-                oid_compteur=oid_compteur,
-                oid_serie=OID_SERIE_STANDARD,
-                timeout=timeout,
-                retries=retries,
-                numero_serie_attendu=investissement.numero_serie,
-            )
-        )
-    except ModuleNotFoundError:  # dépendance pysnmp absente de l'environnement
-        resultat = ResultatLecture(
-            statut=LectureSNMP.Statut.ECHEC,
+    resultat = _executer_snmp(
+        _interroger_async(
+            adresse_ip=str(investissement.adresse_ip),
+            port=investissement.snmp_port or 161,
+            community=community,
+            version=investissement.snmp_version,
+            oid_compteur=oid_compteur,
+            oid_serie=OID_SERIE_STANDARD,
+            timeout=timeout,
+            retries=retries,
+            numero_serie_attendu=investissement.numero_serie,
+        ),
+        lambda *, statut, message, duree_ms: ResultatLecture(
+            statut=statut,
             compteur=None,
             numero_serie_lu="",
-            message=(
-                "La bibliothèque pysnmp n'est pas installée sur le serveur. "
-                "Installez-la avec « pip install pysnmp »."
-            ),
-            duree_ms=0,
-        )
-    except Exception as exc:  # noqa: BLE001 - on journalise l'échec brut
-        resultat = ResultatLecture(
-            statut=LectureSNMP.Statut.ECHEC,
-            compteur=None,
-            numero_serie_lu="",
-            message=f"Erreur SNMP : {exc}",
-            duree_ms=0,
-        )
+            message=message,
+            duree_ms=duree_ms,
+        ),
+    )
 
     return _enregistrer(
         investissement=investissement,
         resultat=resultat,
         source=source,
+    )
+
+
+def tester_connexion(
+    *,
+    investissement: Investissement,
+    adresse_ip: str | None,
+    port: int | None = None,
+    version: str | None = None,
+    community: str = "",
+    oid_compteur: str | None = None,
+) -> ResultatTestSNMP:
+    """Teste la communication SNMP avec un équipement sans journaliser en base."""
+    if not adresse_ip:
+        return ResultatTestSNMP(
+            statut=LectureSNMP.Statut.ECHEC,
+            message="Renseignez une adresse IP pour tester la connexion SNMP.",
+            duree_ms=0,
+        )
+
+    version_effective = version or investissement.snmp_version or "v2c"
+    if version_effective not in ("v1", "v2c"):
+        return ResultatTestSNMP(
+            statut=LectureSNMP.Statut.ECHEC,
+            message=(
+                "Seules les versions SNMP v1 et v2c sont prises en charge "
+                "pour le moment."
+            ),
+            duree_ms=0,
+        )
+
+    timeout, retries, default_community = _parametres_snmp_defaut()
+    port_effectif = port or investissement.snmp_port or 161
+    community_effective = (
+        community.strip()
+        or investissement.snmp_community
+        or default_community
+    )
+    oid_effectif = (
+        (
+            oid_compteur
+            if oid_compteur is not None
+            else investissement.snmp_oid_compteur
+        )
+        or ""
+    ).strip()
+
+    est_imprimante = (
+        investissement.type_investissement.categorie
+        == TypeInvestissement.Categorie.IMPRIMANTE
+    )
+
+    if est_imprimante or oid_effectif:
+        resultat = _executer_snmp(
+            _interroger_async(
+                adresse_ip=str(adresse_ip),
+                port=port_effectif,
+                community=community_effective,
+                version=version_effective,
+                oid_compteur=oid_effectif or OID_COMPTEUR_STANDARD,
+                oid_serie=OID_SERIE_STANDARD,
+                timeout=timeout,
+                retries=retries,
+                numero_serie_attendu=investissement.numero_serie,
+            ),
+            lambda *, statut, message, duree_ms: ResultatLecture(
+                statut=statut,
+                compteur=None,
+                numero_serie_lu="",
+                message=message,
+                duree_ms=duree_ms,
+            ),
+        )
+        return ResultatTestSNMP(
+            statut=resultat.statut,
+            message=(
+                "Connexion SNMP établie : l'équipement répond et expose son compteur."
+                if resultat.statut == LectureSNMP.Statut.SUCCES
+                else resultat.message
+            ),
+            duree_ms=resultat.duree_ms,
+            compteur=resultat.compteur,
+            numero_serie_lu=resultat.numero_serie_lu,
+        )
+
+    return _executer_snmp(
+        _tester_mib2_async(
+            adresse_ip=str(adresse_ip),
+            port=port_effectif,
+            community=community_effective,
+            version=version_effective,
+            timeout=timeout,
+            retries=retries,
+        ),
+        ResultatTestSNMP,
     )
 
 

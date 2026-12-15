@@ -26,13 +26,8 @@
     </tr>
     <tr>
       <td><strong>Opérateur IT</strong><br>{{ affectation.employe_operateur.nom_complet }}</td>
-      <td><strong>Transmetteur</strong><br>{{ affectation.employe_transmetteur.nom_complet }}</td>
+      <td><strong>Transmetteur</strong><br>{{ affectation.employe_transmetteur }}</td>
     </tr>
-    {% if affectation.transporteur %}
-    <tr>
-      <td colspan="2"><strong>Transporteur</strong><br>{{ affectation.transporteur }}</td>
-    </tr>
-    {% endif %}
   </table>
 
   <table class="lignes">

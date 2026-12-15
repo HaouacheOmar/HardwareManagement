@@ -51,7 +51,6 @@ def generer_bon_affectation_pdf(affectation_id: int) -> str:
             "dept_source",
             "dept_destinataire",
             "employe_operateur",
-            "employe_transmetteur",
         )
         .prefetch_related(
             "lignes__investissement__type_investissement",
@@ -76,7 +75,6 @@ def generer_bon_dotation_pdf(dotation_id: int) -> str:
             "dept_source",
             "dept_destinataire",
             "employe_operateur",
-            "employe_transmetteur",
         )
         .prefetch_related(
             "lignes__type_consommable",

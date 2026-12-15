@@ -133,7 +133,7 @@ class InventoryAPITestCase(TestCase):
         return {
             "dept_source_id": self.it.pk,
             "dept_destinataire_id": self.rh.pk,
-            "employe_transmetteur_id": self.transmetteur.pk,
+            "employe_transmetteur": "Karim Bensalem",
             "investissement_ids": [investissement.pk],
         }
 
@@ -147,7 +147,7 @@ class InventoryAPITestCase(TestCase):
         return {
             "dept_source_id": self.it.pk,
             "dept_destinataire_id": self.rh.pk,
-            "employe_transmetteur_id": self.transmetteur.pk,
+            "employe_transmetteur": "Karim Bensalem",
             "lignes": [
                 {
                     "type_consommable_id": self.type_cons.pk,
@@ -406,7 +406,7 @@ class InventoryAPITestCase(TestCase):
             {
                 "dept_source_id": self.it.pk,
                 "dept_destinataire_id": self.rh.pk,
-                "employe_transmetteur_id": self.transmetteur.pk,
+                "employe_transmetteur": "Karim Bensalem",
                 "lignes": [
                     {
                         "type_consommable_id": self.type_cons_non_tracable.pk,
@@ -435,7 +435,7 @@ class InventoryAPITestCase(TestCase):
             {
                 "dept_source_id": self.it.pk,
                 "dept_destinataire_id": self.rh.pk,
-                "employe_transmetteur_id": self.transmetteur.pk,
+                "employe_transmetteur": "Karim Bensalem",
                 "lignes": [
                     {
                         "type_consommable_id": self.type_cons_non_tracable.pk,
@@ -593,12 +593,12 @@ class InventoryAPITestCase(TestCase):
         self.assertEqual(response.status_code, 400)
 
     # ------------------------------------------------------------------
-    # Transporteur et droits administrateur IT
+    # Transmetteur libre et droits administrateur IT
     # ------------------------------------------------------------------
 
-    def test_admin_it_peut_creer_une_affectation_avec_transporteur(self):
+    def test_admin_it_peut_creer_une_affectation_avec_transmetteur_libre(self):
         payload = self._affectation_payload(prefix="API-ADMIN-AFF")
-        payload["transporteur"] = "Chronopost"
+        payload["employe_transmetteur"] = "Jean Dupont"
         self._authenticate(self.admin_it)
 
         response = self.client.post(
@@ -606,14 +606,14 @@ class InventoryAPITestCase(TestCase):
         )
 
         self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.data["transporteur"], "Chronopost")
+        self.assertEqual(response.data["employe_transmetteur"], "Jean Dupont")
         affectation = Affectation.objects.get(pk=response.data["id"])
         self.assertEqual(affectation.employe_operateur, self.admin_it)
-        self.assertEqual(affectation.transporteur, "Chronopost")
+        self.assertEqual(affectation.employe_transmetteur, "Jean Dupont")
 
-    def test_admin_it_peut_creer_une_dotation_avec_transporteur(self):
+    def test_admin_it_peut_creer_une_dotation_avec_transmetteur_libre(self):
         payload = self._dotation_payload(quantite=1, prefix="API-ADMIN-DOT")
-        payload["transporteur"] = "Transports Martin"
+        payload["employe_transmetteur"] = "Marie Durand"
         self._authenticate(self.admin_it)
 
         response = self.client.post(
@@ -621,12 +621,24 @@ class InventoryAPITestCase(TestCase):
         )
 
         self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.data["transporteur"], "Transports Martin")
+        self.assertEqual(response.data["employe_transmetteur"], "Marie Durand")
         dotation = Dotation.objects.get(pk=response.data["id"])
         self.assertEqual(dotation.employe_operateur, self.admin_it)
-        self.assertEqual(dotation.transporteur, "Transports Martin")
+        self.assertEqual(dotation.employe_transmetteur, "Marie Durand")
 
-    def test_transporteur_est_facultatif(self):
+    def test_transmetteur_est_obligatoire(self):
+        payload = self._affectation_payload(prefix="API-SANS-TRANSMETTEUR")
+        payload.pop("employe_transmetteur")
+        self._authenticate()
+
+        response = self.client.post(
+            reverse("inventory:affectation-list-create"), payload, format="json"
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("employe_transmetteur", response.data)
+
+    def test_transporteur_n_est_plus_expose(self):
         payload = self._affectation_payload(prefix="API-SANS-TRANSPORTEUR")
         self._authenticate()
 
@@ -635,4 +647,4 @@ class InventoryAPITestCase(TestCase):
         )
 
         self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.data["transporteur"], "")
+        self.assertNotIn("transporteur", response.data)

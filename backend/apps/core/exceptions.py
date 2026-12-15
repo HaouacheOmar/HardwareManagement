@@ -2,6 +2,7 @@
 
 Les services lèvent des exceptions métier ; le handler les traduit en
 réponses JSON stables ``{"detail": str, "code": str}`` (voir IMPLEMENTATION.md §4.1).
+Chaque échec est également journalisé dans ``backend/logs`` pour les développeurs.
 """
 
 from __future__ import annotations
@@ -11,6 +12,8 @@ from typing import Any
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import exception_handler
+
+from .error_logging import log_failed_operation
 
 
 class BusinessLogicError(Exception):
@@ -58,17 +61,29 @@ class AuthentificationError(BusinessLogicError):
     default_message = "Authentification impossible."
 
 
+def _log(exc: Exception, context: dict[str, Any], status_code: int, data: Any) -> None:
+    request = context.get("request")
+    if request is not None:
+        log_failed_operation(
+            exc,
+            request=request,
+            status_code=status_code,
+            response_data=data,
+        )
+
+
 def custom_exception_handler(exc: Exception, context: dict[str, Any]) -> Response | None:
-    """Gestionnaire DRF global : normalise toutes les erreurs en JSON."""
+    """Gestionnaire DRF global : normalise et journalise toutes les erreurs."""
 
     if isinstance(exc, BusinessLogicError):
-        return Response(
-            {"detail": exc.message, "code": exc.code},
-            status=exc.status_code,
-        )
+        data = {"detail": exc.message, "code": exc.code}
+        _log(exc, context, exc.status_code, data)
+        return Response(data, status=exc.status_code)
 
     response = exception_handler(exc, context)
     if response is None:
+        # Exception non prévue : Django renverra une 500, on garde une trace.
+        _log(exc, context, status.HTTP_500_INTERNAL_SERVER_ERROR, None)
         return None
 
     # Les erreurs "simples" de DRF (401/403/404/405...) deviennent
@@ -84,4 +99,5 @@ def custom_exception_handler(exc: Exception, context: dict[str, Any]) -> Respons
             "code": getattr(detail, "code", None) or getattr(exc, "default_code", "error"),
         }
 
+    _log(exc, context, response.status_code, response.data)
     return response

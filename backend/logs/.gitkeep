@@ -1,0 +1,4 @@
+Dossier de journalisation des opérations échouées.
+
+Chaque échec HTTP génère un fichier `<OPERATION>_<CODE_HTTP>_<JJ-MM-AAAA>.txt`.
+Les fichiers `.txt` ne sont pas versionnés.

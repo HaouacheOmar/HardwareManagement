@@ -373,6 +373,45 @@ def installer_equipement(
     return locked
 
 
+_OMIS = object()
+
+
+def tester_connexion_snmp(
+    *,
+    operateur: Employe,
+    investissement: Investissement,
+    adresse_ip: str | None | object = _OMIS,
+    snmp_port: int | None = None,
+    snmp_version: str | None = None,
+    snmp_community: str = "",
+    snmp_oid_compteur: str | None = None,
+):
+    """Teste la communication SNMP avec un équipement (paramètres du formulaire ou enregistrés)."""
+    locked = Investissement.objects.select_related(
+        "departement_actuel",
+        "type_investissement",
+    ).get(pk=investissement.pk)
+    _assert_operateur_peut_agir(
+        operateur, departement_id=locked.departement_actuel_id
+    )
+
+    if adresse_ip is _OMIS:
+        ip_effective = str(locked.adresse_ip) if locked.adresse_ip else None
+    else:
+        ip_effective = adresse_ip
+
+    from . import snmp
+
+    return snmp.tester_connexion(
+        investissement=locked,
+        adresse_ip=ip_effective,
+        port=snmp_port,
+        version=snmp_version,
+        community=snmp_community,
+        oid_compteur=snmp_oid_compteur,
+    )
+
+
 @transaction.atomic
 def enregistrer_releve_compteur(
     *,
@@ -643,6 +682,9 @@ def _verdict_automatique(
     if rendement and usage_verifie >= rendement * SEUIL_USURE_NORMALE:
         return RetourConsommable.VerdictDiagnostic.USURE_NORMALE
 
+    if usage_declare is None and rendement:
+        return RetourConsommable.VerdictDiagnostic.DEFAUT_CONSOMMABLE
+
     if usage_declare is not None and usage_verifie <= usage_declare * 1.2:
         return RetourConsommable.VerdictDiagnostic.DEFAUT_CONSOMMABLE
 
@@ -677,7 +719,20 @@ def _cloturer_installation_active(
         return dernier.compteur_inv_fin - dernier.compteur_inv_debut
 
     if compteur_inv_fin is None:
-        compteur_inv_fin = installation.investissement.compteur_actuel
+        equipement = installation.investissement
+        if equipement.snmp_actif and equipement.adresse_ip:
+            from . import snmp
+
+            lecture = snmp.lire_compteur(investissement=equipement)
+            if (
+                lecture.statut == LectureSNMP.Statut.SUCCES
+                and lecture.compteur is not None
+                and lecture.compteur >= installation.compteur_inv_debut
+            ):
+                compteur_inv_fin = lecture.compteur
+
+        if compteur_inv_fin is None:
+            compteur_inv_fin = equipement.compteur_actuel
 
     if compteur_inv_fin is None or compteur_inv_fin < installation.compteur_inv_debut:
         raise BusinessLogicError(

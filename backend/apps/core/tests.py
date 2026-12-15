@@ -1,5 +1,8 @@
 """Tests unitaires du socle technique (sans accès base de données)."""
 
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from django.http import HttpResponse
@@ -13,6 +16,7 @@ from rest_framework_simplejwt.utils import get_md5_hash_password
 
 from apps.core.authentication import CookieJWTAuthentication, enforce_csrf
 from apps.core.cookies import clear_auth_cookies, set_auth_cookies
+from apps.core.error_logging import log_failed_operation
 from apps.core.exceptions import (
     ServiceITRequisError,
     StockInsuffisantError,
@@ -146,3 +150,63 @@ class BusinessErrorHandlerTests(SimpleTestCase):
         response = self._handle(StockInsuffisantError("0 restant", code="stock_zero"))
 
         self.assertEqual(response.data["code"], "stock_zero")
+
+
+class ErrorLoggingTests(SimpleTestCase):
+    def _request(self, *, method="POST", url_name="type-cons-list-create"):
+        factory = APIRequestFactory()
+        request = Request(
+            factory.post(
+                "/api/v1/catalog/types-consommable/",
+                {"designation": "Toner", "password": "Secret123!"},
+                format="json",
+            )
+        )
+        request.resolver_match = SimpleNamespace(url_name=url_name)
+        return request
+
+    def test_fichier_nomme_operation_code_et_date(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with override_settings(ERROR_LOG_DIR=Path(directory)):
+                path = log_failed_operation(
+                    StockInsuffisantError("Stock épuisé."),
+                    request=self._request(),
+                    status_code=409,
+                    response_data={"detail": "Stock épuisé.", "code": "stock_insuffisant"},
+                )
+
+            self.assertIsNotNone(path)
+            assert path is not None
+            self.assertEqual(path.parent, Path(directory))
+            self.assertRegex(
+                path.name,
+                r"^AJOUTE_TYPE_CONSOMABLE_409_\d{2}-\d{2}-\d{4}\.txt$",
+            )
+            content = path.read_text(encoding="utf-8")
+            self.assertIn("AJOUTE_TYPE_CONSOMABLE", content)
+            self.assertIn("Stock épuisé.", content)
+            self.assertIn("stock_insuffisant", content)
+            # Les données sensibles ne doivent jamais apparaître en clair.
+            self.assertNotIn("Secret123!", content)
+            self.assertIn("***", content)
+
+    def test_echecs_meme_jour_completes_dans_le_meme_fichier(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with override_settings(ERROR_LOG_DIR=Path(directory)):
+                first = log_failed_operation(
+                    StockInsuffisantError("Premier échec."),
+                    request=self._request(),
+                    status_code=409,
+                    response_data={"detail": "Premier échec."},
+                )
+                second = log_failed_operation(
+                    StockInsuffisantError("Second échec."),
+                    request=self._request(),
+                    status_code=409,
+                    response_data={"detail": "Second échec."},
+                )
+
+            self.assertEqual(first, second)
+            content = first.read_text(encoding="utf-8")
+            self.assertIn("Premier échec.", content)
+            self.assertIn("Second échec.", content)

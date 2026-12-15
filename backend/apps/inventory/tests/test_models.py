@@ -91,7 +91,7 @@ class InventoryModelTestCase(TestCase):
             dept_source=self.it,
             dept_destinataire=self.rh,
             employe_operateur=self.gestionnaire,
-            employe_transmetteur=self.transmetteur,
+            employe_transmetteur="Karim Bensalem",
         )
 
         self.assertIn(f"AFF-{affectation.pk}", str(affectation))
@@ -102,7 +102,7 @@ class InventoryModelTestCase(TestCase):
             dept_source=self.it,
             dept_destinataire=self.rh,
             employe_operateur=self.gestionnaire,
-            employe_transmetteur=self.transmetteur,
+            employe_transmetteur="Karim Bensalem",
         )
 
         self.assertIn(f"DOT-{dotation.pk}", str(dotation))
@@ -113,7 +113,7 @@ class InventoryModelTestCase(TestCase):
             dept_source=self.it,
             dept_destinataire=self.rh,
             employe_operateur=self.gestionnaire,
-            employe_transmetteur=self.transmetteur,
+            employe_transmetteur="Karim Bensalem",
         )
         investissement = Investissement.objects.create(
             type_investissement=self.type_inv,
@@ -134,7 +134,7 @@ class InventoryModelTestCase(TestCase):
             dept_source=self.it,
             dept_destinataire=self.rh,
             employe_operateur=self.gestionnaire,
-            employe_transmetteur=self.transmetteur,
+            employe_transmetteur="Karim Bensalem",
         )
 
         with self.assertRaises(IntegrityError), transaction.atomic():
@@ -176,13 +176,13 @@ class InventoryModelTestCase(TestCase):
             dept_source=self.it,
             dept_destinataire=self.rh,
             employe_operateur=self.gestionnaire,
-            employe_transmetteur=self.transmetteur,
+            employe_transmetteur="Karim Bensalem",
         )
         dotation = Dotation.objects.create(
             dept_source=self.it,
             dept_destinataire=self.rh,
             employe_operateur=self.gestionnaire,
-            employe_transmetteur=self.transmetteur,
+            employe_transmetteur="Karim Bensalem",
         )
 
         for enregistrement in (appro, affectation, dotation):

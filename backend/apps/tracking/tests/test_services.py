@@ -137,7 +137,7 @@ class TrackingServiceTestCase(TestCase):
             operateur_it=self.gestionnaire,
             dept_source=self.it,
             dept_destinataire=dept or self.rh,
-            employe_transmetteur=self.transmetteur,
+            employe_transmetteur="Karim Bensalem",
             investissements=[investissement],
         )
         investissement.refresh_from_db()
@@ -158,7 +158,7 @@ class TrackingServiceTestCase(TestCase):
             operateur_it=self.gestionnaire,
             dept_source=self.it,
             dept_destinataire=dept or self.rh,
-            employe_transmetteur=self.transmetteur,
+            employe_transmetteur="Karim Bensalem",
             lignes=[
                 {
                     "type_consommable": self.type_cons,
@@ -577,6 +577,66 @@ class TrackingServiceTestCase(TestCase):
             RetourConsommable.VerdictDiagnostic.USURE_NORMALE,
         )
 
+    def test_diagnostic_sans_usage_declare_compare_au_rendement_theorique(self):
+        _, consommable, _ = self._preparer_installation(
+            "DIAG-NO-USAGE-DEF", compteur=1000
+        )
+        retour = services.declarer_retour_consommable(
+            declarant=self.employe_rh,
+            type_consommable=self.type_cons,
+            consommable=consommable,
+            quantite_retournee=1,
+            motif_retour="Impression pâle",
+        )
+
+        retour = services.valider_diagnostic_retour(
+            retour=retour,
+            employe_it=self.gestionnaire,
+            compteur_inv_fin=1400,
+        )
+
+        self.assertEqual(retour.usage_verifie_inv, 400)
+        self.assertEqual(
+            retour.verdict_diagnostic,
+            RetourConsommable.VerdictDiagnostic.DEFAUT_CONSOMMABLE,
+        )
+
+    def test_diagnostic_utilise_le_compteur_snmp_si_compteur_fin_omis(self):
+        investissement, consommable, _ = self._preparer_installation(
+            "DIAG-SNMP-AUTO", compteur=1000
+        )
+        investissement.adresse_ip = "10.10.0.55"
+        investissement.snmp_actif = True
+        investissement.save(update_fields=["adresse_ip", "snmp_actif"])
+
+        retour = services.declarer_retour_consommable(
+            declarant=self.employe_rh,
+            type_consommable=self.type_cons,
+            consommable=consommable,
+            quantite_retournee=1,
+            motif_retour="Fin de vie",
+        )
+
+        with patch(
+            "apps.tracking.snmp.lire_compteur",
+            return_value=LectureSNMP(
+                investissement=investissement,
+                compteur=3800,
+                numero_serie_lu=investissement.numero_serie or "",
+                statut=LectureSNMP.Statut.SUCCES,
+            ),
+        ):
+            retour = services.valider_diagnostic_retour(
+                retour=retour,
+                employe_it=self.gestionnaire,
+            )
+
+        self.assertEqual(retour.usage_verifie_inv, 2800)
+        self.assertEqual(
+            retour.verdict_diagnostic,
+            RetourConsommable.VerdictDiagnostic.USURE_NORMALE,
+        )
+
     def test_diagnostic_erreur_dotation_remet_en_stock(self):
         consommable = self._creer_toner_dote("DIAG-ERREUR")
         retour = services.declarer_retour_consommable(
@@ -609,7 +669,7 @@ class TrackingServiceTestCase(TestCase):
             operateur_it=self.gestionnaire,
             dept_source=self.it,
             dept_destinataire=self.rh,
-            employe_transmetteur=self.transmetteur,
+            employe_transmetteur="Karim Bensalem",
             lignes=[
                 {
                     "type_consommable": self.type_papier,
@@ -960,3 +1020,98 @@ class TrackingServiceTestCase(TestCase):
             lecture_mock.call_args.kwargs["investissement"].pk,
             supervise.pk,
         )
+
+    def test_tester_connexion_snmp_imprimante_sans_sauvegarder(self):
+        investissement = self._creer_investissement_affecte("SNMP-TEST-IMP")
+        var_binds = (
+            self._var_bind("1.3.6.1.2.1.43.10.2.1.4.1.1", 4200),
+            self._var_bind("1.3.6.1.2.1.43.5.1.1.17.1", "SN-SNMP-TEST-IMP"),
+        )
+
+        with self._patch_snmp(var_binds=var_binds):
+            resultat = services.tester_connexion_snmp(
+                operateur=self.gestionnaire,
+                investissement=investissement,
+                adresse_ip="10.20.30.40",
+                snmp_port=161,
+                snmp_version="v2c",
+                snmp_community="public",
+            )
+
+        self.assertEqual(resultat.statut, LectureSNMP.Statut.SUCCES)
+        self.assertEqual(resultat.compteur, 4200)
+        self.assertEqual(resultat.numero_serie_lu, "SN-SNMP-TEST-IMP")
+        investissement.refresh_from_db()
+        self.assertIsNone(investissement.adresse_ip)
+        self.assertFalse(
+            LectureSNMP.objects.filter(investissement=investissement).exists()
+        )
+
+    def test_tester_connexion_snmp_equipement_reseau_mib2(self):
+        type_switch = TypeInvestissement.objects.create(
+            designation="Switch Cisco 24P",
+            categorie=TypeInvestissement.Categorie.SWITCH,
+            marque="Cisco",
+            reference="TRK-SW-24",
+            unite_compteur=TypeInvestissement.UniteCompteur.AUCUN,
+        )
+        investissement = self._creer_investissement_affecte(
+            "SNMP-TEST-SW", type_investissement=type_switch
+        )
+        var_binds = (
+            self._var_bind("1.3.6.1.2.1.1.1.0", "Cisco IOS Switch"),
+            self._var_bind("1.3.6.1.2.1.1.5.0", "SW-ETAGE-2"),
+        )
+
+        with self._patch_snmp(var_binds=var_binds):
+            resultat = services.tester_connexion_snmp(
+                operateur=self.gestionnaire,
+                investissement=investissement,
+                adresse_ip="10.20.30.254",
+                snmp_port=161,
+                snmp_version="v2c",
+            )
+
+        self.assertEqual(resultat.statut, LectureSNMP.Statut.SUCCES)
+        self.assertEqual(resultat.sys_descr, "Cisco IOS Switch")
+        self.assertEqual(resultat.sys_name, "SW-ETAGE-2")
+
+    def test_tester_connexion_snmp_sans_ip_retourne_echec(self):
+        investissement = self._creer_investissement_affecte("SNMP-TEST-NOIP")
+
+        resultat = services.tester_connexion_snmp(
+            operateur=self.gestionnaire,
+            investissement=investissement,
+            adresse_ip=None,
+        )
+
+        self.assertEqual(resultat.statut, LectureSNMP.Statut.ECHEC)
+        self.assertIn("adresse IP", resultat.message)
+
+    def test_tester_connexion_snmp_utilise_communaute_existante_si_vide(self):
+        investissement = self._equipement_snmp("SNMP-TEST-COMM")
+        investissement.snmp_community = "secret-corp"
+        investissement.save(update_fields=["snmp_community"])
+
+        with patch(
+            "apps.tracking.snmp._interroger_async",
+            new=AsyncMock(
+                return_value=snmp.ResultatLecture(
+                    statut=LectureSNMP.Statut.SUCCES,
+                    compteur=100,
+                    numero_serie_lu="SN-SNMP-TEST-COMM",
+                    message="",
+                    duree_ms=15,
+                )
+            ),
+        ) as mock_interroger:
+            resultat = services.tester_connexion_snmp(
+                operateur=self.gestionnaire,
+                investissement=investissement,
+                adresse_ip="10.99.0.10",
+                snmp_community="",
+            )
+
+        self.assertEqual(resultat.statut, LectureSNMP.Statut.SUCCES)
+        self.assertEqual(mock_interroger.call_args.kwargs["community"], "secret-corp")
+        self.assertEqual(mock_interroger.call_args.kwargs["adresse_ip"], "10.99.0.10")

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from django.db.models import QuerySet
+from django.db.models import Prefetch, QuerySet
 
 from apps.core.date_filters import filter_by_date_range
 from apps.organization.models import Employe
@@ -116,12 +116,26 @@ def get_releves_for_investissement(
 
 
 def _base_retour_queryset() -> QuerySet[RetourConsommable]:
-    return RetourConsommable.objects.select_related(
-        "type_consommable",
-        "consommable__type_consommable",
-        "departement_retour",
-        "employe_it",
-    ).order_by("-date_retour", "-id")
+    return (
+        RetourConsommable.objects.select_related(
+            "type_consommable",
+            "consommable__type_consommable",
+            "departement_retour",
+            "employe_it",
+        )
+        .prefetch_related(
+            Prefetch(
+                "consommable__installations",
+                queryset=InstallationConsommable.objects.filter(
+                    date_retrait__isnull=True
+                )
+                .select_related("investissement__type_investissement")
+                .order_by("-date_installation", "-id"),
+                to_attr="installations_actives_prefetched",
+            )
+        )
+        .order_by("-date_retour", "-id")
+    )
 
 
 def get_retours_for_user(

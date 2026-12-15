@@ -129,6 +129,40 @@ class InstallerEquipementSerializer(serializers.Serializer):
         return attrs
 
 
+class TesterConnexionSNMPSerializer(serializers.Serializer):
+    """Validation d'un test de connectivité SNMP avant ou après installation."""
+
+    investissement_id = serializers.PrimaryKeyRelatedField(
+        source="investissement",
+        queryset=Investissement.objects.all(),
+    )
+    adresse_ip = serializers.IPAddressField(required=False, allow_null=True)
+    snmp_port = serializers.IntegerField(
+        min_value=1, max_value=65535, required=False
+    )
+    snmp_version = serializers.ChoiceField(
+        choices=("v1", "v2c", "v3"), required=False
+    )
+    snmp_community = serializers.CharField(
+        required=False, allow_blank=True, write_only=True, max_length=255
+    )
+    snmp_oid_compteur = serializers.CharField(
+        required=False, allow_blank=True, max_length=128
+    )
+
+
+class ResultatTestSNMPSerializer(serializers.Serializer):
+    """Restitution du résultat d'un test de connexion SNMP."""
+
+    statut = serializers.CharField(read_only=True)
+    message = serializers.CharField(read_only=True)
+    duree_ms = serializers.IntegerField(read_only=True)
+    compteur = serializers.IntegerField(read_only=True, allow_null=True)
+    numero_serie_lu = serializers.CharField(read_only=True)
+    sys_descr = serializers.CharField(read_only=True)
+    sys_name = serializers.CharField(read_only=True)
+
+
 # ---------------------------------------------------------------------------
 # Relevés de compteurs
 # ---------------------------------------------------------------------------
@@ -241,6 +275,29 @@ class LireCompteurSNMPSerializer(serializers.Serializer):
 # ---------------------------------------------------------------------------
 # Retours de consommables
 # ---------------------------------------------------------------------------
+class RetourInstallationActiveSerializer(serializers.Serializer):
+    """Installation en cours associée au consommable retourné."""
+
+    id = serializers.IntegerField(read_only=True)
+    investissement_id = serializers.IntegerField(read_only=True)
+    code_inventaire = serializers.CharField(
+        source="investissement.code_inventaire", read_only=True
+    )
+    designation = serializers.CharField(
+        source="investissement.type_investissement.designation", read_only=True
+    )
+    adresse_ip = serializers.IPAddressField(
+        source="investissement.adresse_ip", read_only=True, allow_null=True
+    )
+    snmp_actif = serializers.BooleanField(
+        source="investissement.snmp_actif", read_only=True
+    )
+    compteur_actuel = serializers.IntegerField(
+        source="investissement.compteur_actuel", read_only=True, allow_null=True
+    )
+    compteur_inv_debut = serializers.IntegerField(read_only=True)
+
+
 class RetourConsommableDetailSerializer(serializers.ModelSerializer):
     """Restitution d'un dossier de retour et de son diagnostic."""
 
@@ -252,6 +309,7 @@ class RetourConsommableDetailSerializer(serializers.ModelSerializer):
         source="get_verdict_diagnostic_display", read_only=True
     )
     est_traite = serializers.BooleanField(read_only=True)
+    installation_active = serializers.SerializerMethodField()
 
     class Meta:
         model = RetourConsommable
@@ -270,8 +328,31 @@ class RetourConsommableDetailSerializer(serializers.ModelSerializer):
             "verdict_diagnostic_display",
             "commentaire_it",
             "est_traite",
+            "installation_active",
         ]
         read_only_fields = fields
+
+    def get_installation_active(self, obj: RetourConsommable):
+        if obj.consommable_id is None:
+            return None
+        prefetched = getattr(
+            obj.consommable, "installations_actives_prefetched", None
+        )
+        if prefetched is not None:
+            installation = prefetched[0] if prefetched else None
+        else:
+            installation = (
+                InstallationConsommable.objects.filter(
+                    consommable_id=obj.consommable_id,
+                    date_retrait__isnull=True,
+                )
+                .select_related("investissement__type_investissement")
+                .order_by("-date_installation", "-id")
+                .first()
+            )
+        if installation is None:
+            return None
+        return RetourInstallationActiveSerializer(installation).data
 
 
 class RetourConsommableCreateSerializer(serializers.Serializer):

@@ -5,9 +5,15 @@ ou Celery n'est nécessaire sur un poste de développement ou en intégration
 continue.
 """
 
+import tempfile
+from pathlib import Path
+
 from .base import *  # noqa: F401, F403
 
 DEBUG = False
+
+# Les tests ne doivent pas polluer les journaux de développement.
+ERROR_LOG_DIR = Path(tempfile.gettempdir()) / "parc_it_test_logs"
 
 ALLOWED_HOSTS = ["testserver", "localhost", "127.0.0.1"]
 

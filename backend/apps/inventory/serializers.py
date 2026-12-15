@@ -16,7 +16,7 @@ from apps.catalog.serializers import (
     TypeConsommableSummarySerializer,
     TypeInvestissementSummarySerializer,
 )
-from apps.organization.models import Departement, Employe
+from apps.organization.models import Departement
 from apps.organization.serializers import (
     DepartementSummarySerializer,
     EmployeSummarySerializer,
@@ -203,7 +203,6 @@ class AffectationDetailSerializer(serializers.ModelSerializer):
     dept_source = DepartementSummarySerializer(read_only=True)
     dept_destinataire = DepartementSummarySerializer(read_only=True)
     employe_operateur = EmployeSummarySerializer(read_only=True)
-    employe_transmetteur = EmployeSummarySerializer(read_only=True)
     lignes = LigneAffectationDetailSerializer(many=True, read_only=True)
 
     class Meta:
@@ -215,7 +214,6 @@ class AffectationDetailSerializer(serializers.ModelSerializer):
             "employe_operateur",
             "employe_transmetteur",
             "date_affectation",
-            "transporteur",
             "observation",
             "lignes",
         ]
@@ -233,13 +231,7 @@ class AffectationCreateSerializer(serializers.Serializer):
         source="dept_destinataire",
         queryset=Departement.objects.all(),
     )
-    employe_transmetteur_id = serializers.PrimaryKeyRelatedField(
-        source="employe_transmetteur",
-        queryset=Employe.objects.filter(est_actif=True),
-    )
-    transporteur = serializers.CharField(
-        max_length=255, required=False, allow_blank=True, allow_null=True
-    )
+    employe_transmetteur = serializers.CharField(max_length=255)
     observation = serializers.CharField(
         max_length=500, required=False, allow_blank=True, allow_null=True
     )
@@ -301,7 +293,6 @@ class DotationDetailSerializer(serializers.ModelSerializer):
     dept_source = DepartementSummarySerializer(read_only=True)
     dept_destinataire = DepartementSummarySerializer(read_only=True)
     employe_operateur = EmployeSummarySerializer(read_only=True)
-    employe_transmetteur = EmployeSummarySerializer(read_only=True)
     lignes = LigneDotationDetailSerializer(many=True, read_only=True)
     attributions = AttributionConsommableDetailSerializer(many=True, read_only=True)
 
@@ -314,7 +305,6 @@ class DotationDetailSerializer(serializers.ModelSerializer):
             "employe_operateur",
             "employe_transmetteur",
             "date_dotation",
-            "transporteur",
             "observation",
             "lignes",
             "attributions",
@@ -390,13 +380,7 @@ class DotationCreateSerializer(serializers.Serializer):
         source="dept_destinataire",
         queryset=Departement.objects.all(),
     )
-    employe_transmetteur_id = serializers.PrimaryKeyRelatedField(
-        source="employe_transmetteur",
-        queryset=Employe.objects.filter(est_actif=True),
-    )
-    transporteur = serializers.CharField(
-        max_length=255, required=False, allow_blank=True, allow_null=True
-    )
+    employe_transmetteur = serializers.CharField(max_length=255)
     observation = serializers.CharField(
         max_length=500, required=False, allow_blank=True, allow_null=True
     )
