@@ -10,10 +10,22 @@ from __future__ import annotations
 from typing import Any
 
 from rest_framework import status
+from rest_framework.exceptions import Throttled
 from rest_framework.response import Response
 from rest_framework.views import exception_handler
 
 from .error_logging import log_failed_operation
+
+
+def format_delay(seconds: int) -> str:
+    """Formate une durée d'attente lisible en français."""
+    seconds = max(1, int(seconds))
+    if seconds >= 60:
+        minutes = (seconds + 59) // 60
+        unit = "minute" if minutes == 1 else "minutes"
+        return f"{minutes} {unit}"
+    unit = "seconde" if seconds == 1 else "secondes"
+    return f"{seconds} {unit}"
 
 
 class BusinessLogicError(Exception):
@@ -61,6 +73,28 @@ class AuthentificationError(BusinessLogicError):
     default_message = "Authentification impossible."
 
 
+class TropDeTentativesError(BusinessLogicError):
+    """Compte temporairement verrouillé après plusieurs échecs de connexion."""
+
+    status_code = status.HTTP_429_TOO_MANY_REQUESTS
+    default_code = "trop_de_tentatives"
+    default_message = "Trop de tentatives de connexion échouées."
+
+    def __init__(
+        self,
+        retry_after: int,
+        message: str | None = None,
+        *,
+        code: str | None = None,
+    ) -> None:
+        self.retry_after = max(1, int(retry_after))
+        default = (
+            "Trop de tentatives de connexion échouées. "
+            f"Réessayez dans {format_delay(self.retry_after)}."
+        )
+        super().__init__(message or default, code=code)
+
+
 def _log(exc: Exception, context: dict[str, Any], status_code: int, data: Any) -> None:
     request = context.get("request")
     if request is not None:
@@ -78,13 +112,30 @@ def custom_exception_handler(exc: Exception, context: dict[str, Any]) -> Respons
     if isinstance(exc, BusinessLogicError):
         data = {"detail": exc.message, "code": exc.code}
         _log(exc, context, exc.status_code, data)
-        return Response(data, status=exc.status_code)
+        response = Response(data, status=exc.status_code)
+        if getattr(exc, "retry_after", None):
+            response["Retry-After"] = str(exc.retry_after)
+        return response
 
     response = exception_handler(exc, context)
     if response is None:
         # Exception non prévue : Django renverra une 500, on garde une trace.
         _log(exc, context, status.HTTP_500_INTERNAL_SERVER_ERROR, None)
         return None
+
+    # Throttling DRF : message homogène en français. On ne journalise pas
+    # ces rejets dans les fichiers d'erreur pour éviter un remplissage disque
+    # lors d'une attaque par force brute.
+    if isinstance(exc, Throttled):
+        wait = int(getattr(exc, "wait", 0) or 0)
+        response.data = {
+            "detail": (
+                "Trop de tentatives. "
+                f"Réessayez dans {format_delay(max(1, wait))}."
+            ),
+            "code": "trop_de_requetes",
+        }
+        return response
 
     # Les erreurs "simples" de DRF (401/403/404/405...) deviennent
     # {"detail": ..., "code": ...} ; les erreurs de validation par champ

@@ -10,6 +10,9 @@ from pathlib import Path
 
 from .base import *  # noqa: F401, F403
 
+# Clé dédiée aux tests automatisés (jamais utilisée en production).
+SECRET_KEY = "test-only-secret-key-not-for-production"
+
 DEBUG = False
 
 # Les tests ne doivent pas polluer les journaux de développement.

@@ -2,6 +2,9 @@ import os
 
 from .base import *  # noqa: F401, F403
 
+# Clé locale de développement uniquement (jamais utilisée en production).
+SECRET_KEY = os.getenv("DJANGO_SECRET_KEY") or "dev-only-secret-key-not-for-production"
+
 DEBUG = True
 
 ALLOWED_HOSTS = ["localhost", "127.0.0.1", "0.0.0.0", "*"]
@@ -48,23 +51,6 @@ LOGGING = {
     },
 }
 
-# DATABASES = {
-#     "default": {
-#         "ENGINE": "mssql",
-#         "NAME": os.getenv("MSSQL_DB", "gestion_parc_it"),
-#         "USER": os.getenv("MSSQL_USER", "sa"),
-#         "PASSWORD": os.getenv("MSSQL_PASSWORD", "StrongPassword!2026"),
-#         "HOST": os.getenv("MSSQL_HOST", "localhost"),
-#         "PORT": os.getenv("MSSQL_PORT", "1433"),
-#         "OPTIONS": {
-#             "driver": os.getenv("MSSQL_DRIVER", "ODBC Driver 18 for SQL Server"),
-#             "extra_params": os.getenv(
-#                 "MSSQL_EXTRA_PARAMS",
-#                 "TrustServerCertificate=yes;Encrypt=yes;",
-#             ),
-#         },
-#     }
-# }
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',

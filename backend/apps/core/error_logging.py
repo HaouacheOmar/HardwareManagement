@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import traceback
 from pathlib import Path
 from typing import Any
@@ -197,6 +198,53 @@ def _log_directory() -> Path:
     return directory
 
 
+# Mémorise la dernière purge par dossier pour ne pas parcourir le disque à
+# chaque erreur (protection contre le remplissage lors d'une attaque).
+_PRUNED_DIRS: dict[Path, str] = {}
+
+
+def _rotate_if_needed(path: Path) -> None:
+    """Archive le fichier courant en ``.1`` avant qu'il ne dépasse la limite."""
+    max_bytes = int(getattr(settings, "ERROR_LOG_MAX_BYTES", 5 * 1024 * 1024))
+    if max_bytes <= 0 or not path.exists():
+        return
+    try:
+        if path.stat().st_size < max_bytes:
+            return
+        backup = path.with_name(f"{path.name}.1")
+        backup.unlink(missing_ok=True)
+        path.replace(backup)
+    except OSError:
+        return
+
+
+def _prune_old_files(directory: Path) -> None:
+    """Supprime les journaux d'erreur plus anciens que la rétention configurée."""
+    retention_days = int(getattr(settings, "ERROR_LOG_RETENTION_DAYS", 30))
+    if retention_days <= 0:
+        return
+
+    today = timezone.localtime().strftime("%Y-%m-%d")
+    if _PRUNED_DIRS.get(directory) == today:
+        return
+    _PRUNED_DIRS[directory] = today
+
+    cutoff = time.time() - retention_days * 86400
+    try:
+        candidates = list(directory.iterdir())
+    except OSError:
+        return
+
+    for candidate in candidates:
+        if not candidate.is_file() or ".txt" not in candidate.name:
+            continue
+        try:
+            if candidate.stat().st_mtime < cutoff:
+                candidate.unlink(missing_ok=True)
+        except OSError:
+            continue
+
+
 def log_failed_operation(
     exc: Exception,
     *,
@@ -211,6 +259,8 @@ def log_failed_operation(
         now = timezone.localtime()
         filename = f"{operation}_{status_code}_{now.strftime('%d-%m-%Y')}.txt"
         path = _log_directory() / filename
+        _prune_old_files(path.parent)
+        _rotate_if_needed(path)
 
         user = getattr(request, "user", None)
         user_label = "anonyme"

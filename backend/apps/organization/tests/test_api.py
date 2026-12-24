@@ -1,9 +1,13 @@
 """Tests d'intégration REST de l'organisation et de l'authentification."""
 
+import time
+from unittest.mock import patch
+
 from django.conf import settings
 from django.core.cache import cache
 from django.test import TestCase
 from rest_framework.test import APIClient
+from rest_framework.throttling import ScopedRateThrottle
 
 from apps.organization import services
 from apps.organization.models import Role
@@ -128,6 +132,106 @@ class AuthenticationAPITests(OrganizationAPITestCase):
         self.assertEqual(self.login(password=STRONG_PASSWORD).status_code, 401)
         self.assertEqual(self.login(password="An0ther-Strong!Pass").status_code, 200)
 
+    def test_echecs_repetes_verrouillent_temporairement_le_compte(self):
+        for _ in range(settings.LOGIN_MAX_FAILED_ATTEMPTS - 1):
+            response = self.login(password="WrongPassword!123")
+            self.assertEqual(response.status_code, 401)
+
+        response = self.login(password="WrongPassword!123")
+
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.data["code"], "trop_de_tentatives")
+        self.assertIn("Retry-After", response)
+
+        # Même avec le bon mot de passe, le compte reste verrouillé.
+        response = self.login()
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.data["code"], "trop_de_tentatives")
+
+    def test_succes_reinitialise_le_compteur_d_echecs(self):
+        for _ in range(settings.LOGIN_MAX_FAILED_ATTEMPTS - 1):
+            self.assertEqual(
+                self.login(password="WrongPassword!123").status_code,
+                401,
+            )
+
+        self.assertEqual(self.login().status_code, 200)
+
+        response = self.login(password="WrongPassword!123")
+        self.assertEqual(response.status_code, 401)
+
+    def test_verrouillage_expire_apres_le_delai(self):
+        for _ in range(settings.LOGIN_MAX_FAILED_ATTEMPTS):
+            response = self.login(password="WrongPassword!123")
+        self.assertEqual(response.status_code, 429)
+
+        with patch(
+            "apps.core.bruteforce._now",
+            return_value=time.time() + settings.LOGIN_LOCKOUT_SECONDS + 1,
+        ):
+            self.assertEqual(self.login().status_code, 200)
+
+    def test_login_throttle_par_ip(self):
+        with patch.dict(ScopedRateThrottle.THROTTLE_RATES, {"login": "3/min"}):
+            for index in range(3):
+                response = self.login(
+                    email=f"inconnu{index}@example.com",
+                    password="WrongPassword!123",
+                )
+                self.assertEqual(response.status_code, 401)
+
+            response = self.login(
+                email="inconnu4@example.com",
+                password="WrongPassword!123",
+            )
+
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.data["code"], "trop_de_requetes")
+        self.assertIn("Retry-After", response)
+
+    def test_refresh_throttle_par_ip(self):
+        with patch.dict(
+            ScopedRateThrottle.THROTTLE_RATES,
+            {"token_refresh": "2/min"},
+        ):
+            self.assertEqual(
+                self.client.post("/api/v1/auth/refresh/").status_code,
+                401,
+            )
+            self.assertEqual(
+                self.client.post("/api/v1/auth/refresh/").status_code,
+                401,
+            )
+            response = self.client.post("/api/v1/auth/refresh/")
+
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.data["code"], "trop_de_requetes")
+        self.assertIn("Retry-After", response)
+
+    def test_change_password_throttle(self):
+        self.login()
+
+        with patch.dict(
+            ScopedRateThrottle.THROTTLE_RATES,
+            {"change_password": "2/min"},
+        ):
+            for _ in range(2):
+                response = self.client.post(
+                    "/api/v1/auth/change-password/",
+                    {},
+                    format="json",
+                )
+                self.assertEqual(response.status_code, 400)
+            response = self.client.post(
+                "/api/v1/auth/change-password/",
+                {},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.data["code"], "trop_de_requetes")
+        self.assertIn("Retry-After", response)
+
 
 class DepartementAPITests(OrganizationAPITestCase):
     def test_employee_cannot_create_department(self):
@@ -219,3 +323,51 @@ class EmployeAPITests(OrganizationAPITestCase):
             self.login(email="employe@example.com", password="An0ther-Strong!Pass").status_code,
             200,
         )
+
+    def test_reset_password_throttle(self):
+        self.login()
+
+        with patch.dict(
+            ScopedRateThrottle.THROTTLE_RATES,
+            {"reset_password": "2/min"},
+        ):
+            for _ in range(2):
+                response = self.client.post(
+                    f"/api/v1/organization/employes/{self.employe.pk}/reset-password/",
+                    {},
+                    format="json",
+                )
+                self.assertEqual(response.status_code, 400)
+            response = self.client.post(
+                f"/api/v1/organization/employes/{self.employe.pk}/reset-password/",
+                {},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.data["code"], "trop_de_requetes")
+        self.assertIn("Retry-After", response)
+
+    def test_toggle_active_throttle(self):
+        self.login()
+
+        with patch.dict(
+            ScopedRateThrottle.THROTTLE_RATES,
+            {"toggle_active": "2/min"},
+        ):
+            for _ in range(2):
+                response = self.client.post(
+                    f"/api/v1/organization/employes/{self.employe.pk}/toggle-active/",
+                    {},
+                    format="json",
+                )
+                self.assertEqual(response.status_code, 400)
+            response = self.client.post(
+                f"/api/v1/organization/employes/{self.employe.pk}/toggle-active/",
+                {},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.data["code"], "trop_de_requetes")
+        self.assertIn("Retry-After", response)

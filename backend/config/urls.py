@@ -2,14 +2,17 @@ from django.conf import settings
 from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import include, path
-from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
+
+from apps.core.views import ApiDocsView, ApiSchemaView, health_check
 
 urlpatterns = [
+    path("healthz", health_check),
+    path("healthz/", health_check, name="healthz"),
     path("admin/", admin.site.urls),
 
-    # OpenAPI 3 Schema & Swagger UI
-    path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
-    path("api/docs/", SpectacularSwaggerView.as_view(url_name="schema"), name="swagger-ui"),
+    # OpenAPI 3 Schema & Swagger UI (désactivés en production par défaut)
+    path("api/schema/", ApiSchemaView.as_view(), name="schema"),
+    path("api/docs/", ApiDocsView.as_view(url_name="schema"), name="swagger-ui"),
 
     # Modular Domain APIs (v1)
     path("api/v1/", include("apps.organization.urls")),

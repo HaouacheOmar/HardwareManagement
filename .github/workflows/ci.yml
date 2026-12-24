@@ -20,6 +20,42 @@ permissions:
   contents: read
 
 jobs:
+  audit:
+    name: Audit des dépendances (pip-audit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PYTHONIOENCODING: "utf-8"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install pip-audit
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pip-audit==2.10.1
+
+      # CVE-2026-137940 (Pillow 13.0.0, dépendance de WeasyPrint) n'a pas encore
+      # de version corrigée publiée. À retirer de --ignore-vuln dès qu'un correctif sort.
+      - name: Audit production lockfile
+        run: >-
+          pip-audit -r requirements/lock.txt --strict
+          --ignore-vuln CVE-2026-137940
+
+      - name: Audit dev requirements
+        run: >-
+          pip-audit -r requirements/dev.txt --strict
+          --ignore-vuln CVE-2026-137940
+
   backend:
     name: Lint, checks and tests
     runs-on: ubuntu-24.04
@@ -55,7 +91,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements/dev.txt
 
       - name: Ruff
         run: ruff check backend
@@ -64,6 +100,21 @@ jobs:
         working-directory: backend
         run: python manage.py check --settings=config.settings.test
 
+      - name: Django production check
+        working-directory: backend
+        env:
+          DJANGO_SECRET_KEY: "ci-only-secret-key-with-more-than-fifty-characters-1234567890"
+          DJANGO_ALLOWED_HOSTS: "example.com"
+          CSRF_TRUSTED_ORIGINS: "https://example.com"
+          ADMIN_ALLOWED_NETWORKS: "10.0.0.0/8"
+          REDIS_URL: "redis://localhost:6379"
+          SNMP_DEFAULT_COMMUNITY: "ci-community"
+          MSSQL_DB: "gestion_parc_it"
+          MSSQL_USER: "ci_user"
+          MSSQL_PASSWORD: "ci_password"
+          MSSQL_HOST: "localhost"
+        run: python manage.py check --deploy --settings=config.settings.prod
+
       - name: Check for missing migrations
         working-directory: backend
         run: python manage.py makemigrations --check --dry-run --settings=config.settings.test
@@ -71,3 +122,120 @@ jobs:
       - name: Run test suite
         working-directory: backend
         run: python -m pytest
+
+  integration:
+    name: Intégration SQL Server + Redis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: "CiStrong!Password2026"
+          MSSQL_PID: "Developer"
+        ports:
+          - 1433:1433
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      MSSQL_DB: "gestion_parc_it_test"
+      MSSQL_USER: "sa"
+      MSSQL_PASSWORD: "CiStrong!Password2026"
+      MSSQL_HOST: "127.0.0.1"
+      MSSQL_PORT: "1433"
+      MSSQL_DRIVER: "ODBC Driver 18 for SQL Server"
+      MSSQL_EXTRA_PARAMS: "Encrypt=yes;TrustServerCertificate=yes;"
+      REDIS_URL: "redis://127.0.0.1:6379"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            curl \
+            ca-certificates \
+            unixodbc-dev \
+            libpango-1.0-0 \
+            libpangoft2-1.0-0 \
+            libharfbuzz0b \
+            libffi-dev \
+            libjpeg-dev \
+            libopenjp2-7 \
+            fonts-dejavu-core
+          curl -sSL -o /tmp/packages-microsoft-prod.deb \
+            https://packages.microsoft.com/config/ubuntu/24.04/packages-microsoft-prod.deb
+          sudo dpkg -i /tmp/packages-microsoft-prod.deb
+          sudo apt-get update
+          sudo env ACCEPT_EULA=Y apt-get install -y --no-install-recommends msodbcsql18
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements/dev.txt
+
+      - name: Wait for SQL Server and Redis
+        run: |
+          python - <<'PY'
+          import os
+          import time
+
+          import pyodbc
+          import redis
+
+          deadline = time.time() + 180
+
+          conn_str = (
+              f"DRIVER={{{os.environ['MSSQL_DRIVER']}}};"
+              f"SERVER={os.environ['MSSQL_HOST']},{os.environ['MSSQL_PORT']};"
+              f"UID={os.environ['MSSQL_USER']};PWD={os.environ['MSSQL_PASSWORD']};"
+              "Encrypt=yes;TrustServerCertificate=yes;"
+          )
+          last_error = None
+          while time.time() < deadline:
+              try:
+                  connection = pyodbc.connect(conn_str, timeout=5)
+                  connection.close()
+                  break
+              except Exception as exc:
+                  last_error = exc
+                  time.sleep(3)
+          else:
+              raise SystemExit(f"SQL Server indisponible : {last_error}")
+
+          client = redis.from_url(os.environ["REDIS_URL"])
+          while time.time() < deadline:
+              try:
+                  if client.ping():
+                      break
+              except Exception as exc:
+                  last_error = exc
+                  time.sleep(2)
+          else:
+              raise SystemExit(f"Redis indisponible : {last_error}")
+
+          print("SQL Server et Redis sont prêts.")
+          PY
+
+      - name: Check integration settings
+        working-directory: backend
+        run: python manage.py check --settings=config.settings.test_integration
+
+      - name: Run test suite on SQL Server and Redis
+        working-directory: backend
+        run: python -m pytest --ds=config.settings.test_integration

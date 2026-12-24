@@ -5,8 +5,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+from django.conf import settings
 from django.http import HttpResponse
 from django.test import SimpleTestCase, override_settings
+from django.utils.csp import CSP
 from rest_framework.exceptions import AuthenticationFailed, PermissionDenied
 from rest_framework.request import Request
 from rest_framework.test import APIRequestFactory
@@ -55,6 +57,50 @@ class AuthCookieTests(SimpleTestCase):
 
         self.assertEqual(response.cookies["parc_access_token"]["max-age"], 0)
         self.assertEqual(response.cookies["parc_refresh_token"]["max-age"], 0)
+
+
+class SecurityHeadersTests(SimpleTestCase):
+    def test_cookies_de_session_sont_httponly_et_samesite_lax(self):
+        self.assertTrue(settings.SESSION_COOKIE_HTTPONLY)
+        self.assertEqual(settings.SESSION_COOKIE_SAMESITE, "Lax")
+        self.assertEqual(settings.CSRF_COOKIE_SAMESITE, "Lax")
+        # Le front React doit pouvoir lire csrftoken pour le double-submit.
+        self.assertFalse(settings.CSRF_COOKIE_HTTPONLY)
+
+    def test_csp_middleware_emet_la_politique_configuree(self):
+        expected = (
+            "default-src 'self'; "
+            "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+            "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; "
+            "img-src 'self' data:; "
+            "font-src 'self' data: https://fonts.gstatic.com; "
+            "connect-src 'self'; "
+            "frame-ancestors 'none'; "
+            "base-uri 'self'; "
+            "object-src 'none'"
+        )
+        csp_config = {
+            "default-src": [CSP.SELF],
+            "script-src": [CSP.SELF, CSP.UNSAFE_INLINE, "https://cdn.jsdelivr.net"],
+            "style-src": [
+                CSP.SELF,
+                CSP.UNSAFE_INLINE,
+                "https://cdn.jsdelivr.net",
+                "https://fonts.googleapis.com",
+            ],
+            "img-src": [CSP.SELF, "data:"],
+            "font-src": [CSP.SELF, "data:", "https://fonts.gstatic.com"],
+            "connect-src": [CSP.SELF],
+            "frame-ancestors": [CSP.NONE],
+            "base-uri": [CSP.SELF],
+            "object-src": [CSP.NONE],
+        }
+
+        with override_settings(SECURE_CSP=csp_config):
+            response = self.client.get("/api/docs/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Content-Security-Policy"], expected)
 
 
 class CookieJWTAuthenticationTests(SimpleTestCase):
@@ -210,3 +256,55 @@ class ErrorLoggingTests(SimpleTestCase):
             content = first.read_text(encoding="utf-8")
             self.assertIn("Premier échec.", content)
             self.assertIn("Second échec.", content)
+
+    def test_fichier_archive_quand_la_taille_limite_est_atteinte(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with override_settings(
+                ERROR_LOG_DIR=Path(directory),
+                ERROR_LOG_MAX_BYTES=100,
+            ):
+                first = log_failed_operation(
+                    StockInsuffisantError("Premier échec."),
+                    request=self._request(),
+                    status_code=409,
+                    response_data={"detail": "Premier échec."},
+                )
+                second = log_failed_operation(
+                    StockInsuffisantError("Second échec."),
+                    request=self._request(),
+                    status_code=409,
+                    response_data={"detail": "Second échec."},
+                )
+
+            assert first is not None
+            backup = first.with_name(f"{first.name}.1")
+            self.assertEqual(second, first)
+            self.assertTrue(backup.exists())
+            self.assertIn("Premier échec.", backup.read_text(encoding="utf-8"))
+            self.assertIn("Second échec.", first.read_text(encoding="utf-8"))
+            self.assertNotIn("Premier échec.", first.read_text(encoding="utf-8"))
+
+    def test_purge_des_fichiers_plus_anciens_que_la_retention(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as directory:
+            old_file = Path(directory) / "ANCIENNE_409_01-01-2020.txt"
+            old_file.write_text("ancien", encoding="utf-8")
+            old_timestamp = 1_600_000_000
+            os.utime(old_file, (old_timestamp, old_timestamp))
+
+            with override_settings(
+                ERROR_LOG_DIR=Path(directory),
+                ERROR_LOG_RETENTION_DAYS=1,
+            ):
+                path = log_failed_operation(
+                    StockInsuffisantError("Échec récent."),
+                    request=self._request(),
+                    status_code=409,
+                    response_data={"detail": "Échec récent."},
+                )
+
+            self.assertIsNotNone(path)
+            self.assertFalse(old_file.exists())
+            assert path is not None
+            self.assertTrue(path.exists())

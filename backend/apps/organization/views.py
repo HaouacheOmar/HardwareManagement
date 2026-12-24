@@ -8,6 +8,7 @@ from drf_spectacular.utils import extend_schema
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -36,6 +37,8 @@ class LoginAPIView(APIView):
 
     permission_classes = [AllowAny]
     authentication_classes = []
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "login"
 
     @extend_schema(
         summary="Connexion utilisateur (cookies JWT HttpOnly)",
@@ -64,6 +67,8 @@ class RefreshTokenAPIView(APIView):
 
     permission_classes = [AllowAny]
     authentication_classes = []
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "token_refresh"
 
     @extend_schema(
         summary="Renouvellement des JWT via cookie HttpOnly",
@@ -150,6 +155,8 @@ class CurrentEmployeAPIView(APIView):
 
 class ChangePasswordAPIView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "change_password"
 
     @extend_schema(
         summary="Modification de son propre mot de passe",
@@ -344,6 +351,8 @@ class EmployeDetailAPIView(APIView):
 
 class EmployeToggleActiveAPIView(APIView):
     permission_classes = [IsAuthenticated, IsAdminIT]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "toggle_active"
 
     @extend_schema(
         summary="Activer ou désactiver un compte employé",
@@ -366,6 +375,8 @@ class EmployeToggleActiveAPIView(APIView):
 
 class EmployeResetPasswordAPIView(APIView):
     permission_classes = [IsAuthenticated, IsAdminIT]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "reset_password"
 
     @extend_schema(
         summary="Réinitialiser le mot de passe d'un employé",

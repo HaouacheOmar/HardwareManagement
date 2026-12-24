@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from rest_framework import serializers
 
-from apps.core.exceptions import AuthentificationError
+from apps.core.bruteforce import (
+    register_failed_attempt,
+    remaining_lockout_seconds,
+    reset_failed_attempts,
+)
+from apps.core.exceptions import AuthentificationError, TropDeTentativesError
 
 from .models import Departement, Employe
 
@@ -70,6 +75,11 @@ class LoginSerializer(serializers.Serializer):
 
     def validate(self, attrs):
         email = attrs["email"].strip().lower()
+
+        lockout = remaining_lockout_seconds(email)
+        if lockout:
+            raise TropDeTentativesError(lockout)
+
         employe = (
             Employe.objects.select_related("departement")
             .filter(email__iexact=email)
@@ -77,6 +87,9 @@ class LoginSerializer(serializers.Serializer):
         )
 
         if employe is None or not employe.check_password(attrs["password"]):
+            lockout = register_failed_attempt(email)
+            if lockout:
+                raise TropDeTentativesError(lockout)
             raise AuthentificationError(
                 "Email ou mot de passe incorrect.",
                 code="invalid_credentials",
@@ -88,6 +101,7 @@ class LoginSerializer(serializers.Serializer):
                 code="account_disabled",
             )
 
+        reset_failed_attempts(email)
         attrs["user"] = employe
         return attrs
 

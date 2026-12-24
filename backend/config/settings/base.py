@@ -10,7 +10,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent.parent
 load_dotenv(BASE_DIR / ".env")
 load_dotenv(BASE_DIR.parent / ".env")
 
-SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "unsafe-dev-key-change-in-production")
+# Pas de clé de repli en dur : la production exige DJANGO_SECRET_KEY (>= 50
+# caractères) et les réglages dev/test fournissent leur propre clé locale.
+SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "")
 
 DEBUG = False
 
@@ -48,6 +50,8 @@ INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "django.middleware.csp.ContentSecurityPolicyMiddleware",
+    "apps.core.middleware.AdminAccessMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "corsheaders.middleware.CorsMiddleware",
@@ -123,8 +127,12 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
 
+# Journalisation : dossier commun aux logs applicatifs et aux échecs détaillés.
+LOG_DIR = Path(os.getenv("LOG_DIR") or (BASE_DIR / "logs"))
 # Journalisation des opérations échouées (un fichier texte par échec).
-ERROR_LOG_DIR = BASE_DIR / "logs"
+ERROR_LOG_DIR = LOG_DIR
+ERROR_LOG_MAX_BYTES = int(os.getenv("ERROR_LOG_MAX_BYTES") or str(5 * 1024 * 1024))
+ERROR_LOG_RETENTION_DAYS = int(os.getenv("ERROR_LOG_RETENTION_DAYS") or "30")
 
 REST_FRAMEWORK = {
     "DEFAULT_PAGINATION_CLASS": "apps.core.pagination.StandardResultsSetPagination",
@@ -137,7 +145,26 @@ REST_FRAMEWORK = {
         "rest_framework.permissions.IsAuthenticated",
     ],
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "DEFAULT_THROTTLE_RATES": {
+        "login": os.getenv("LOGIN_THROTTLE_RATE", "10/min"),
+        "token_refresh": os.getenv("TOKEN_REFRESH_THROTTLE_RATE", "60/min"),
+        "change_password": os.getenv("CHANGE_PASSWORD_THROTTLE_RATE", "5/min"),
+        "reset_password": os.getenv("RESET_PASSWORD_THROTTLE_RATE", "20/min"),
+        "toggle_active": os.getenv("TOGGLE_ACTIVE_THROTTLE_RATE", "30/min"),
+    },
 }
+
+# Cookies de session : HttpOnly et SameSite explicites. Le cookie csrftoken
+# reste volontairement lisible par le front React (double-submit cookie).
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = "Lax"
+CSRF_COOKIE_SAMESITE = "Lax"
+CSRF_COOKIE_HTTPONLY = False
+
+# Verrouillage temporaire par compte après plusieurs échecs de connexion.
+LOGIN_MAX_FAILED_ATTEMPTS = int(os.getenv("LOGIN_MAX_FAILED_ATTEMPTS", "5"))
+LOGIN_FAILURE_WINDOW_SECONDS = int(os.getenv("LOGIN_FAILURE_WINDOW_SECONDS", "900"))
+LOGIN_LOCKOUT_SECONDS = int(os.getenv("LOGIN_LOCKOUT_SECONDS", "900"))
 
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(minutes=30),
@@ -159,6 +186,13 @@ SPECTACULAR_SETTINGS = {
     "VERSION": "1.0.0",
     "SERVE_INCLUDE_SCHEMA": False,
 }
+
+# Documentation OpenAPI : active en développement/test, désactivée en prod par défaut.
+API_DOCS_ENABLED = os.getenv("API_DOCS_ENABLED", "True").lower() == "true"
+
+# Restriction de /admin/ : None = aucune restriction (dev/test).
+# La production le surcharge avec une liste de réseaux IP/CIDR.
+ADMIN_ALLOWED_NETWORKS = None
 
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379")
