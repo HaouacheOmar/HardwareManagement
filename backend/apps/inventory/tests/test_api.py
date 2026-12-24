@@ -365,7 +365,6 @@ class InventoryAPITestCase(TestCase):
                     reverse("inventory:affectation-bon-pdf", args=[affectation_id])
                 )
                 content = b"".join(response.streaming_content)
-                response.close()
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Content-Type"], "application/pdf")
@@ -492,7 +491,6 @@ class InventoryAPITestCase(TestCase):
                     reverse("inventory:dotation-bon-pdf", args=[dotation_id])
                 )
                 content = b"".join(response.streaming_content)
-                response.close()
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Content-Type"], "application/pdf")

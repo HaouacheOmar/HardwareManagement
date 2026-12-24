@@ -97,27 +97,16 @@ def _render_pdf_with_browser(html: str, pdf_path: Path) -> bool:
 
 
 def _render_document(*, template_name: str, context: dict, filename: str) -> str:
-    """Rend un bon au format PDF, avec replis navigateur puis HTML.
+    """Rend un bon au format PDF via un navigateur Chromium headless.
 
-    WeasyPrint est privilégié lorsqu'il est disponible. Sur les postes Windows
-    où ses bibliothèques natives manquent, un navigateur Chromium headless
-    (Edge/Chrome) produit le PDF. En dernier recours, le bordereau HTML reste
-    consultable et imprimable.
+    Edge ou Chrome est utilisé en mode headless pour imprimer le HTML en PDF.
+    En dernier recours, le bordereau HTML reste consultable et imprimable.
     """
     html = render_to_string(template_name, context)
     output_dir = Path(settings.MEDIA_ROOT) / "bons"
     output_dir.mkdir(parents=True, exist_ok=True)
     pdf_path = output_dir / f"{filename}.pdf"
     pdf_path.unlink(missing_ok=True)
-
-    try:
-        from weasyprint import HTML
-
-        HTML(string=html, base_url=str(settings.BASE_DIR)).write_pdf(str(pdf_path))
-        if pdf_path.exists() and pdf_path.stat().st_size > 0:
-            return str(pdf_path)
-    except Exception as exc:  # pragma: no cover - dépend des bibliothèques système
-        logger.warning("WeasyPrint indisponible pour le bon PDF : %s", exc)
 
     if _render_pdf_with_browser(html, pdf_path):
         return str(pdf_path)

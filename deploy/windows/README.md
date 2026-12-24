@@ -23,8 +23,7 @@ Celery beat   (service NSSM <Prefix>-CeleryBeat)
 - Python 3.12 avec virtualenv dans `<Projet>\.venv`.
 - **ODBC Driver 18 for SQL Server**, SQL Server, Redis accessibles.
 - **Outils en ligne de commande SQL Server** (`sqlcmd`) pour les sauvegardes.
-- Pour les PDF : soit les bibliothèques WeasyPrint, soit Edge/Chrome installé
-  (repli navigateur headless).
+- Pour les PDF : Edge ou Chrome installé (impression headless de la page HTML).
 - Droits administrateur pour exécuter les scripts.
 
 ## 1. Préparer l'application
@@ -202,6 +201,12 @@ cd backend
 ..\.venv\Scripts\python.exe -m pytest --ds=config.settings.test_integration
 ```
 
+Le backend `config.db.mssql` (utilisé en production et en test d'intégration)
+sous-classe `mssql-django` pour corriger un bug de schéma lors du changement de
+type d'une clé primaire référencée par un `OneToOneField` (par exemple la
+migration `token_blacklist.0008`), qui empêchait une migration complète sur une
+base SQL Server vierge.
+
 Sur le serveur de production, valider a minima (`migrate`, `healthz`, login,
 création d'une affectation, téléchargement d'un bon PDF, relevé SNMP Celery)
 avant d'ouvrir le service aux utilisateurs.
@@ -346,8 +351,6 @@ New-NetFirewallRule -DisplayName "HardwareManagement HTTPS (443)" `
   correctifs SQL Server, IIS et ODBC Driver 18.
 - Le job CI `pip-audit` (`.github/workflows/ci.yml`) échoue si une CVE connue
   est détectée dans `requirements/lock.txt` ou `requirements/dev.txt`.
-  `CVE-2026-137940` (Pillow 13.0.0) est temporairement ignorée faute de
-  correctif publié : surveiller sa correction puis retirer `--ignore-vuln`.
 - Après chaque mise à jour de dépendances : régénérer `requirements/lock.txt`,
   réinstaller avec `--require-hashes`, relancer migrations, `check --deploy`
   et les tests avant redémarrage des services.

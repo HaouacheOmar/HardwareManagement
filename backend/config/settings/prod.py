@@ -124,7 +124,7 @@ SECURE_CSP = {
 
 DATABASES = {
     "default": {
-        "ENGINE": "mssql",
+        "ENGINE": "config.db.mssql",
         "NAME": _env("MSSQL_DB"),
         "USER": _env("MSSQL_USER"),
         "PASSWORD": _env("MSSQL_PASSWORD"),

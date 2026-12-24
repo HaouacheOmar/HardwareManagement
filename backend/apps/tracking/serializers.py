@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from apps.catalog.models import Consommable, Investissement, TypeConsommable
@@ -332,7 +333,8 @@ class RetourConsommableDetailSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
-    def get_installation_active(self, obj: RetourConsommable):
+    @extend_schema_field(RetourInstallationActiveSerializer)
+    def get_installation_active(self, obj: RetourConsommable) -> dict | None:
         if obj.consommable_id is None:
             return None
         prefetched = getattr(

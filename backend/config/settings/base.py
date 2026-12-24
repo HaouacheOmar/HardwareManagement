@@ -86,24 +86,7 @@ ASGI_APPLICATION = "config.asgi.application"
 
 AUTH_USER_MODEL = "organization.Employe"
 
-# DATABASES = {
-#     "default": {
-#         "ENGINE": "mssql",
-#         "NAME": os.getenv("MSSQL_DB", "gestion_parc_it"),
-#         "USER": os.getenv("MSSQL_USER", "sa"),
-#         "PASSWORD": os.getenv("MSSQL_PASSWORD", ""),
-#         "HOST": os.getenv("MSSQL_HOST", "localhost"),
-#         "PORT": os.getenv("MSSQL_PORT", "1433"),
-#         "CONN_MAX_AGE": int(os.getenv("DB_CONN_MAX_AGE", "0")),
-#         "OPTIONS": {
-#             "driver": os.getenv("MSSQL_DRIVER", "ODBC Driver 18 for SQL Server"),
-#             "extra_params": os.getenv(
-#                 "MSSQL_EXTRA_PARAMS",
-#                 "TrustServerCertificate=yes;Encrypt=yes;",
-#             ),
-#         },
-#     }
-# }
+
 
 USE_TZ = True
 LANGUAGE_CODE = "fr-fr"
@@ -185,6 +168,13 @@ SPECTACULAR_SETTINGS = {
     "DESCRIPTION": "Documentation REST complète.",
     "VERSION": "1.0.0",
     "SERVE_INCLUDE_SCHEMA": False,
+    # Noms d'enums stables et explicites (évite les collisions `categorie`/`statut`).
+    "ENUM_NAME_OVERRIDES": {
+        "CategorieInvestissementEnum": "apps.catalog.models.CATEGORIE_INVESTISSEMENT_CHOICES",
+        "CategorieConsommableEnum": "apps.catalog.models.CATEGORIE_CONSOMMABLE_CHOICES",
+        "StatutInvestissementEnum": "apps.catalog.models.STATUT_INVESTISSEMENT_CHOICES",
+        "StatutConsommableEnum": "apps.catalog.models.STATUT_CONSOMMABLE_CHOICES",
+    },
 }
 
 # Documentation OpenAPI : active en développement/test, désactivée en prod par défaut.

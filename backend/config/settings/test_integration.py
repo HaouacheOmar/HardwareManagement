@@ -21,7 +21,7 @@ def _required(name: str, default: str = "") -> str:
 
 DATABASES = {
     "default": {
-        "ENGINE": "mssql",
+        "ENGINE": "config.db.mssql",
         "NAME": _required("MSSQL_DB", "gestion_parc_it_test"),
         "USER": _required("MSSQL_USER", "sa"),
         "PASSWORD": _required("MSSQL_PASSWORD"),

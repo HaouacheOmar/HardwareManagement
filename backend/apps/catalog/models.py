@@ -332,3 +332,11 @@ class Consommable(TimeStampedModel):
     def __str__(self):
         label = self.code_barre_lot or str(self.pk)
         return f"{self.type_consommable.designation} – {label}"
+
+
+# Exposés au niveau du module pour SPECTACULAR_SETTINGS.ENUM_NAME_OVERRIDES
+# (drf-spectacular ne résout pas les classes imbriquées dans les modèles).
+CATEGORIE_INVESTISSEMENT_CHOICES = TypeInvestissement.Categorie.choices
+CATEGORIE_CONSOMMABLE_CHOICES = TypeConsommable.Categorie.choices
+STATUT_INVESTISSEMENT_CHOICES = Investissement.Statut.choices
+STATUT_CONSOMMABLE_CHOICES = Consommable.Statut.choices

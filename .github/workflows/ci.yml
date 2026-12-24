@@ -44,17 +44,11 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install pip-audit==2.10.1
 
-      # CVE-2026-137940 (Pillow 13.0.0, dépendance de WeasyPrint) n'a pas encore
-      # de version corrigée publiée. À retirer de --ignore-vuln dès qu'un correctif sort.
       - name: Audit production lockfile
-        run: >-
-          pip-audit -r requirements/lock.txt --strict
-          --ignore-vuln CVE-2026-137940
+        run: pip-audit -r requirements/lock.txt --strict
 
       - name: Audit dev requirements
-        run: >-
-          pip-audit -r requirements/dev.txt --strict
-          --ignore-vuln CVE-2026-137940
+        run: pip-audit -r requirements/dev.txt --strict
 
   backend:
     name: Lint, checks and tests
@@ -80,13 +74,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             unixodbc-dev \
-            libpango-1.0-0 \
-            libpangoft2-1.0-0 \
-            libharfbuzz0b \
-            libffi-dev \
-            libjpeg-dev \
-            libopenjp2-7 \
-            fonts-dejavu-core
+            libffi-dev
 
       - name: Install Python dependencies
         run: |
@@ -171,13 +159,7 @@ jobs:
             curl \
             ca-certificates \
             unixodbc-dev \
-            libpango-1.0-0 \
-            libpangoft2-1.0-0 \
-            libharfbuzz0b \
-            libffi-dev \
-            libjpeg-dev \
-            libopenjp2-7 \
-            fonts-dejavu-core
+            libffi-dev
           curl -sSL -o /tmp/packages-microsoft-prod.deb \
             https://packages.microsoft.com/config/ubuntu/24.04/packages-microsoft-prod.deb
           sudo dpkg -i /tmp/packages-microsoft-prod.deb
