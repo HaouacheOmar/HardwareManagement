@@ -25,6 +25,7 @@ from apps.catalog.serializers import (
     TypeInvestissementSerializer,
 )
 from apps.core.date_filters import parse_date_range
+from apps.core.pagination import PaginatedResponseMixin
 from apps.organization.models import Role
 
 
@@ -93,7 +94,7 @@ def _is_service_it_user(user) -> bool:
 
 
 
-class TypeInvestissementListCreateAPIView(APIView):
+class TypeInvestissementListCreateAPIView(PaginatedResponseMixin, APIView):
     """Liste et création des fiches catalogue de types d'investissement."""
 
     permission_classes = (IsAuthenticated, IsCatalogWriteAllowed)
@@ -116,8 +117,7 @@ class TypeInvestissementListCreateAPIView(APIView):
             en_alerte=_parse_bool_param(request.query_params.get("en_alerte")),
             search=request.query_params.get("search"),
         )
-        serializer = TypeInvestissementSerializer(types_inv, many=True)
-        return Response(serializer.data, status=status.HTTP_200_OK)
+        return self.paginated_response(types_inv, TypeInvestissementSerializer)
 
     @extend_schema(
         summary="Créer un type d'investissement",
@@ -241,7 +241,7 @@ class TypeInvestissementCompatibiliteAPIView(APIView):
 
 
 
-class InvestissementListCreateAPIView(APIView):
+class InvestissementListCreateAPIView(PaginatedResponseMixin, APIView):
     """Liste scopée par département et création d'équipements physiques."""
 
     permission_classes = (IsAuthenticated, IsCatalogWriteAllowed)
@@ -276,8 +276,9 @@ class InvestissementListCreateAPIView(APIView):
             date_debut=date_debut,
             date_fin=date_fin,
         )
-        serializer = InvestissementDetailSerializer(investissements, many=True)
-        return Response(serializer.data, status=status.HTTP_200_OK)
+        return self.paginated_response(
+            investissements, InvestissementDetailSerializer
+        )
 
     @extend_schema(
         summary="Enregistrer un nouvel investissement physique",
@@ -469,7 +470,7 @@ class InvestissementChangeStatutAPIView(APIView):
 
 
 
-class TypeConsommableListCreateAPIView(APIView):
+class TypeConsommableListCreateAPIView(PaginatedResponseMixin, APIView):
     """Liste et création des fiches catalogue de types de consommable."""
 
     permission_classes = (IsAuthenticated, IsCatalogWriteAllowed)
@@ -496,8 +497,7 @@ class TypeConsommableListCreateAPIView(APIView):
             en_alerte=_parse_bool_param(request.query_params.get("en_alerte")),
             search=request.query_params.get("search"),
         )
-        serializer = TypeConsommableSerializer(types_cons, many=True)
-        return Response(serializer.data, status=status.HTTP_200_OK)
+        return self.paginated_response(types_cons, TypeConsommableSerializer)
 
     @extend_schema(
         summary="Créer un type de consommable",
@@ -573,7 +573,7 @@ class TypeConsommableDetailAPIView(APIView):
 
 
 
-class ConsommableListCreateAPIView(APIView):
+class ConsommableListCreateAPIView(PaginatedResponseMixin, APIView):
     """Liste et création des consommables physiques traçables unitairement."""
 
     permission_classes = (IsAuthenticated, IsCatalogWriteAllowed)
@@ -598,8 +598,7 @@ class ConsommableListCreateAPIView(APIView):
             ),
             search=request.query_params.get("search"),
         )
-        serializer = ConsommableDetailSerializer(consommables, many=True)
-        return Response(serializer.data, status=status.HTTP_200_OK)
+        return self.paginated_response(consommables, ConsommableDetailSerializer)
 
     @extend_schema(
         summary="Enregistrer un nouveau consommable physique",

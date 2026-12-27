@@ -5,14 +5,56 @@ from ipaddress import ip_network
 from django.conf import settings
 from django.test import TestCase, override_settings
 
+from apps.organization.models import Departement, Employe, Role
 
+
+@override_settings(API_DOCS_ENABLED=True)
 class ApiDocsAccessTests(TestCase):
-    def test_documentation_accessible_par_defaut_en_developpement(self):
+    @classmethod
+    def setUpTestData(cls):
+        cls.it = Departement.objects.create(
+            nom_departement="Service Informatique",
+            code_departement="IT",
+            est_service_it=True,
+        )
+        cls.superuser = Employe.objects.create_superuser(
+            email="superuser@example.com",
+            password="StrongPass@2026!",
+            nom="Super",
+            prenom="User",
+            departement=cls.it,
+        )
+        cls.admin_it = Employe.objects.create_user(
+            email="admin.it@example.com",
+            password="StrongPass@2026!",
+            nom="Admin",
+            prenom="IT",
+            departement=cls.it,
+            role=Role.ADMIN_IT,
+        )
+
+    def test_documentation_refusee_aux_anonymes(self):
+        for url in ("/api/docs/", "/api/schema/"):
+            response = self.client.get(url)
+            self.assertIn(response.status_code, (401, 403))
+
+    def test_documentation_refusee_aux_comptes_metier_non_superuser(self):
+        self.client.force_login(self.admin_it)
+
+        for url in ("/api/docs/", "/api/schema/"):
+            response = self.client.get(url)
+            self.assertEqual(response.status_code, 403)
+
+    def test_documentation_accessible_au_superuser_django(self):
+        self.client.force_login(self.superuser)
+
         self.assertEqual(self.client.get("/api/docs/").status_code, 200)
         self.assertEqual(self.client.get("/api/schema/").status_code, 200)
 
     @override_settings(API_DOCS_ENABLED=False)
     def test_documentation_desactivee_en_production(self):
+        self.client.force_login(self.superuser)
+
         self.assertEqual(self.client.get("/api/docs/").status_code, 404)
         self.assertEqual(self.client.get("/api/schema/").status_code, 404)
 

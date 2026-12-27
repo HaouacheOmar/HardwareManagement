@@ -10,6 +10,10 @@ from django.db import connection
 from django.http import Http404, JsonResponse
 from django.views.decorators.http import require_http_methods
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
+from rest_framework.authentication import SessionAuthentication
+
+from apps.core.authentication import CookieJWTAuthentication
+from apps.core.permissions import IsDjangoSuperuser
 
 logger = logging.getLogger(__name__)
 
@@ -17,7 +21,14 @@ HEALTH_CACHE_KEY = "healthz:ping"
 
 
 class _DocsGateMixin:
-    """Masque la documentation OpenAPI lorsque ``API_DOCS_ENABLED`` est faux."""
+    """Masque la documentation OpenAPI lorsque ``API_DOCS_ENABLED`` est faux.
+
+    L'accès est en outre réservé au superutilisateur Django (session admin
+    ou JWT), jamais aux comptes métier ``ADMIN_IT``.
+    """
+
+    authentication_classes = [SessionAuthentication, CookieJWTAuthentication]
+    permission_classes = [IsDjangoSuperuser]
 
     def dispatch(self, request, *args, **kwargs):
         if not getattr(settings, "API_DOCS_ENABLED", True):

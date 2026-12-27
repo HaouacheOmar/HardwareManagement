@@ -51,9 +51,30 @@ LOGGING = {
     },
 }
 
+# Cache en mémoire pour le développement local : Redis n'est pas requis.
+# Sans cela, chaque accès au cache attend le timeout Redis (~4 s) avant
+# d'échouer silencieusement (IGNORE_EXCEPTIONS), ce qui ralentit fortement
+# la connexion, les listes mises en cache, etc.
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "LOCATION": "parc-it-dev",
+    }
+}
+
 DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',  # noqa: F405
+    "default": {
+        "ENGINE": "config.db.mssql",
+        "NAME": os.getenv("DEV_MSSQL_DB") or "HardwareMonitoring_DEV",
+        "USER": os.getenv("MSSQL_USER", ""),
+        "PASSWORD": os.getenv("MSSQL_PASSWORD", ""),
+        "HOST": os.getenv("MSSQL_HOST", ""),
+        "PORT": int(os.getenv("MSSQL_PORT") or "1433"),
+        "CONN_MAX_AGE": 600,
+        "CONN_HEALTH_CHECKS": True,
+        "OPTIONS": {
+            "driver": os.getenv("MSSQL_DRIVER") or "ODBC Driver 18 for SQL Server",
+            "extra_params": "Encrypt=yes;TrustServerCertificate=yes;",
+        },
     }
 }

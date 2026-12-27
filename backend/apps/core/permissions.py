@@ -24,3 +24,13 @@ class ReadOnly(BasePermission):
 
     def has_permission(self, request, view) -> bool:
         return request.method in SAFE_METHODS
+
+
+class IsDjangoSuperuser(BasePermission):
+    """Réserve l'accès aux seuls superutilisateurs Django (``is_superuser``)."""
+
+    message = "Accès réservé au superutilisateur Django."
+
+    def has_permission(self, request, view) -> bool:
+        user = request.user
+        return bool(user and user.is_authenticated and user.is_superuser)

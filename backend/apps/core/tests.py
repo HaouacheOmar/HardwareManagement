@@ -3,7 +3,7 @@
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from django.conf import settings
 from django.http import HttpResponse
@@ -26,6 +26,7 @@ from apps.core.exceptions import (
     custom_exception_handler,
 )
 from apps.core.pagination import StandardResultsSetPagination
+from apps.core.views import ApiDocsView
 
 
 @override_settings(
@@ -96,7 +97,9 @@ class SecurityHeadersTests(SimpleTestCase):
             "object-src": [CSP.NONE],
         }
 
-        with override_settings(SECURE_CSP=csp_config):
+        with override_settings(SECURE_CSP=csp_config, API_DOCS_ENABLED=True), patch.object(
+            ApiDocsView, "permission_classes", []
+        ):
             response = self.client.get("/api/docs/")
 
         self.assertEqual(response.status_code, 200)

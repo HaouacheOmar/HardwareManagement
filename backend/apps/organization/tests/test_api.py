@@ -10,7 +10,7 @@ from rest_framework.test import APIClient
 from rest_framework.throttling import ScopedRateThrottle
 
 from apps.organization import services
-from apps.organization.models import Role
+from apps.organization.models import Employe, Role
 
 STRONG_PASSWORD = "Str0ng-Passw0rd!2026"
 
@@ -293,6 +293,24 @@ class EmployeAPITests(OrganizationAPITestCase):
         response = self.client.get("/api/v1/organization/employes/")
 
         self.assertEqual(response.status_code, 403)
+
+    def test_list_accounts_excludes_django_superuser(self):
+        superuser = Employe.objects.create_superuser(
+            email="django.superuser@example.com",
+            password=STRONG_PASSWORD,
+            nom="Super",
+            prenom="Django",
+            departement=self.it,
+        )
+        self.login()
+
+        response = self.client.get("/api/v1/organization/employes/")
+
+        self.assertEqual(response.status_code, 200)
+        emails = {item["email"] for item in response.data["results"]}
+        self.assertNotIn(superuser.email, emails)
+        self.assertIn(self.admin.email, emails)
+        self.assertIn(self.employe.email, emails)
 
     def test_admin_cannot_deactivate_himself(self):
         self.login()

@@ -313,14 +313,14 @@ class TrackingAPITestCase(TestCase):
         response = self.client.get(reverse("catalog:consommable-list-create"))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
-            {item["id"] for item in response.data}, {consommable_rh.pk}
+            {item["id"] for item in response.data["results"]}, {consommable_rh.pk}
         )
 
         self._authenticate(self.gestionnaire)
         response = self.client.get(reverse("catalog:consommable-list-create"))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
-            {item["id"] for item in response.data},
+            {item["id"] for item in response.data["results"]},
             {consommable_rh.pk, consommable_fin.pk},
         )
 

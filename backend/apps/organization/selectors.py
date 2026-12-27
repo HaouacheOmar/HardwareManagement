@@ -37,7 +37,13 @@ def list_departements() -> list[dict]:
 
 
 def list_employes(*, search: str | None = None) -> QuerySet[Employe]:
-    queryset = Employe.objects.select_related("departement").order_by("nom", "prenom")
+    """Comptes employés visibles dans l'UI (hors superutilisateurs Django)."""
+
+    queryset = (
+        Employe.objects.select_related("departement")
+        .exclude(is_superuser=True)
+        .order_by("nom", "prenom")
+    )
     if search:
         queryset = queryset.filter(
             Q(nom__icontains=search)
