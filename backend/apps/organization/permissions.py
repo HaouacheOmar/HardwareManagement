@@ -55,11 +55,6 @@ class IsITDepartment(BasePermission):
         return _is_active(request.user) and _is_it_department(request.user)
 
 
-class CanManageRoles(HasRolePermission):
-    permission_code = "gerer_roles"
-    message = "Action réservée aux comptes autorisés à gérer les rôles."
-
-
 class CanManageOrganisation(HasRolePermission):
     permission_code = "gerer_organisation"
     message = "Action réservée aux comptes autorisés à gérer les départements."

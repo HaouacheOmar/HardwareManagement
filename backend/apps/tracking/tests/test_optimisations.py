@@ -508,7 +508,8 @@ class TrackingOptimisationTestCase(TestCase):
             investissement.pk,
         )
         self.assertNotEqual(response.data["lecture"]["id"], echec.pk)
-        self.assertEqual(len(queries), 2)
+        # Dont une lecture des privilèges de l'opérateur IT, ajustables en base.
+        self.assertEqual(len(queries), 3)
 
         LectureSNMP.objects.filter(pk=succes.pk).update(
             statut=LectureSNMP.Statut.ECHEC
@@ -519,7 +520,7 @@ class TrackingOptimisationTestCase(TestCase):
             )
         self.assertEqual(response.status_code, 200)
         self.assertIsNone(response.data["lecture"])
-        self.assertEqual(len(queries), 2)
+        self.assertEqual(len(queries), 3)
 
     # ------------------------------------------------------------------
     # Relevé alimenté par une lecture SNMP fournie

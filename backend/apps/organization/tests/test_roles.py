@@ -308,6 +308,86 @@ class RoleMetierAPITests(TestCase):
             )
             self.assertEqual(response.status_code, 403, email)
 
+    def test_admin_ajuste_les_privileges_de_l_operateur(self):
+        role = RoleMetier.objects.get(code=Role.OPERATEUR_IT)
+        url = f"/api/v1/organization/roles/{role.pk}/"
+        self.client.force_authenticate(self.admin)
+        response = self.client.put(
+            url,
+            {
+                "libelle": role.libelle,
+                "description": role.description,
+                "permissions": ["gerer_catalogue"],
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+
+        # Effet immédiat : le stock est refusé, le catalogue reste permis.
+        self.client.force_authenticate(self.operateur)
+        me = self.client.get("/api/v1/auth/me/")
+        self.assertEqual(me.data["permissions"], ["gerer_catalogue"])
+        dotation = self.client.post("/api/v1/inventory/dotations/", {}, format="json")
+        self.assertEqual(dotation.status_code, 403)
+        type_inv = self.client.post(
+            "/api/v1/catalog/types-investissement/", {}, format="json"
+        )
+        self.assertEqual(type_inv.status_code, 400)
+
+        # Et réversible.
+        self.client.force_authenticate(self.admin)
+        self.client.patch(url, {"permissions": ["gerer_stock"]}, format="json")
+        self.client.force_authenticate(self.operateur)
+        dotation = self.client.post("/api/v1/inventory/dotations/", {}, format="json")
+        self.assertEqual(dotation.status_code, 400)
+
+    def test_privileges_admin_et_employe_restent_figes(self):
+        self.client.force_authenticate(self.admin)
+        for code in (Role.ADMIN_IT, Role.EMPLOYE):
+            role = RoleMetier.objects.get(code=code)
+            response = self.client.patch(
+                f"/api/v1/organization/roles/{role.pk}/",
+                {"permissions": ["gerer_stock"]},
+                format="json",
+            )
+            self.assertEqual(response.data["code"], "role_systeme_protege")
+
+    def test_seul_admin_it_gere_les_roles(self):
+        cible = services.creer_role(libelle="Cible", permissions=["gerer_suivi"])
+        # Contourne le service : même un rôle qui détiendrait gerer_roles est refusé.
+        role = RoleMetier.objects.create(
+            code="FAUX_ADMIN", libelle="Faux admin", permissions=["gerer_roles"]
+        )
+        compte = services.creer_employe(
+            email="faux.admin@example.com",
+            password=STRONG_PASSWORD,
+            nom="Faux",
+            prenom="Admin",
+            role=role.code,
+            departement=self.it,
+        )
+        url = f"/api/v1/organization/roles/{cible.pk}/"
+        for acteur in (compte, self.operateur, self.employe):
+            self.client.force_authenticate(acteur)
+            with self.subTest(role=acteur.role):
+                for methode in ("patch", "put", "delete"):
+                    response = getattr(self.client, methode)(
+                        url, {"libelle": "X", "permissions": []}, format="json"
+                    )
+                    self.assertEqual(response.status_code, 403, methode)
+        cible.refresh_from_db()
+        self.assertEqual(cible.permissions, ["gerer_suivi"])
+
+    def test_gerer_roles_ne_peut_pas_etre_attribue(self):
+        self._login()
+        response = self.client.post(
+            "/api/v1/organization/roles/",
+            {"libelle": "Bis", "permissions": ["gerer_roles"]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data["code"], "permission_non_attribuable")
+
     def test_role_personnalise_avec_gerer_employes_peut_gerer_les_comptes(self):
         role = services.creer_role(
             libelle="Gestionnaire RH",

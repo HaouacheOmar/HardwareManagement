@@ -23,7 +23,7 @@ from apps.core.pagination import PaginatedResponseMixin
 
 from . import selectors, services
 from .models import Departement, Employe, RoleMetier
-from .permissions import CanManageEmployes, CanManageOrganisation, CanManageRoles
+from .permissions import CanManageEmployes, CanManageOrganisation, IsAdminIT
 from .serializers import (
     ChangePasswordSerializer,
     DepartementSerializer,
@@ -428,7 +428,7 @@ class RoleMetierListCreateAPIView(PaginatedResponseMixin, APIView):
 
     def get_permissions(self):
         if self.request.method == "POST":
-            return [IsAuthenticated(), CanManageRoles()]
+            return [IsAuthenticated(), IsAdminIT()]
         return [IsAuthenticated()]
 
     @extend_schema(
@@ -468,7 +468,7 @@ class RoleMetierDetailAPIView(APIView):
 
     def get_permissions(self):
         if self.request.method in ("PUT", "PATCH", "DELETE"):
-            return [IsAuthenticated(), CanManageRoles()]
+            return [IsAuthenticated(), IsAdminIT()]
         return [IsAuthenticated()]
 
     def get_object(self, pk: int) -> RoleMetier:

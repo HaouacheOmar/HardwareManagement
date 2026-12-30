@@ -1,7 +1,7 @@
 """Catalogue de permissions et résolution des privilèges par rôle.
 
 Les rôles système (ADMIN_IT, OPERATEUR_IT, EMPLOYE) sont définis ici avec
-leurs privilèges par défaut. Les rôles personnalisés sont persistés dans
+leurs privilèges par défaut ; seuls ceux d'OPERATEUR_IT sont ajustables. Les rôles personnalisés sont persistés dans
 ``RoleMetier`` et peuvent être créés/modifiés par un administrateur IT.
 """
 
@@ -118,9 +118,9 @@ def permissions_for_role(role_code: str) -> tuple[str, ...]:
     """Retourne les permissions effectives d'un code rôle."""
     if not role_code:
         return ()
-    # Les rôles système sont protégés : leurs privilèges sont stables et
-    # résolus sans requête (utile aussi pour les budgets de requêtes).
-    if role_code in DEFAULT_ROLE_PERMISSIONS:
+    # ADMIN_IT et EMPLOYE sont figés : résolus sans requête. OPERATEUR_IT est
+    # ajustable par ADMIN_IT et se lit donc en base, comme un rôle personnalisé.
+    if role_code in DEFAULT_ROLE_PERMISSIONS and role_code != OPERATEUR_IT:
         return tuple(DEFAULT_ROLE_PERMISSIONS[role_code])
     try:
         from .models import RoleMetier
@@ -134,7 +134,7 @@ def permissions_for_role(role_code: str) -> tuple[str, ...]:
                 for code in (role.permissions or [])
                 if code in PERMISSIONS_BY_CODE
             )
-    return ()
+    return tuple(DEFAULT_ROLE_PERMISSIONS.get(role_code, ()))
 
 
 def user_permissions(user) -> tuple[str, ...]:

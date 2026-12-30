@@ -521,7 +521,8 @@ class InventoryOptimisationTestCase(TestCase):
         self.assertEqual(len(response.data["lignes"]), 3)
         # 2 départements + 3 investissements (validation DRF) + verrou +
         # en-tête + bulk lignes + save/release + 2 requêtes de sérialisation.
-        self.assertEqual(len(queries), 12)
+        # Dont une lecture des privilèges de l'opérateur IT, ajustables en base.
+        self.assertEqual(len(queries), 13)
 
     def test_post_dotation_budget_requetes(self):
         self._approvisionner_consommables(self.type_cons, 4, prefix="OPT-POST-DOT")
@@ -559,4 +560,5 @@ class InventoryOptimisationTestCase(TestCase):
         self.assertEqual(len(response.data["attributions"]), 4)
         # Validation DRF + verrous type/unités + en-tête + bulk lignes et
         # attributions + save/release + 3 requêtes de sérialisation.
-        self.assertEqual(len(queries), 17)
+        # Dont une lecture des privilèges de l'opérateur IT, ajustables en base.
+        self.assertEqual(len(queries), 18)

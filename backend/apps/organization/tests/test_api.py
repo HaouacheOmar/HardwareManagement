@@ -9,6 +9,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 from rest_framework.throttling import ScopedRateThrottle
 
+from apps.core.exceptions import ServiceITRequisError
 from apps.organization import services
 from apps.organization.models import Employe, Role
 
@@ -399,7 +400,7 @@ class PrivilegeEscalationAPITests(OrganizationAPITestCase):
     def setUp(self):
         super().setUp()
         role = services.creer_role(
-            libelle="Gestion comptes", permissions=["gerer_employes", "gerer_roles"]
+            libelle="Gestion comptes", permissions=["gerer_employes"]
         )
         self.role = role
         self.rh_it = services.creer_employe(
@@ -479,21 +480,18 @@ class PrivilegeEscalationAPITests(OrganizationAPITestCase):
         self.client.force_authenticate(self.admin)
         self._assert_refuse(self._reset(self.superuser), "compte_superutilisateur_protege")
 
-    def test_cannot_add_unowned_permissions_to_a_role(self):
-        self._assert_refuse(
-            self.client.patch(
-                f"/api/v1/organization/roles/{self.role.pk}/",
-                {"permissions": ["gerer_employes", "gerer_roles", "gerer_stock"]},
-                format="json",
-            )
-        )
-        self._assert_refuse(
-            self.client.post(
-                "/api/v1/organization/roles/",
-                {"libelle": "Stock", "permissions": ["gerer_stock"]},
-                format="json",
-            )
-        )
+    def test_services_refuse_unowned_permissions_in_a_role(self):
+        for action in (
+            lambda: services.modifier_role(
+                self.role, permissions=["gerer_stock"], acteur=self.rh_it
+            ),
+            lambda: services.creer_role(
+                libelle="Stock", permissions=["gerer_stock"], acteur=self.rh_it
+            ),
+        ):
+            with self.assertRaises(ServiceITRequisError) as ctx:
+                action()
+            self.assertEqual(ctx.exception.code, "privileges_insuffisants")
 
     def test_can_still_manage_ordinary_accounts(self):
         self.assertEqual(self._reset(self.employe).status_code, 200)

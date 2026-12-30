@@ -20,6 +20,7 @@ from apps.core.exceptions import BusinessLogicError, ServiceITRequisError
 from .models import Departement, Employe, Role, RoleMetier
 from .rbac import (
     IT_ROLES,
+    OPERATEUR_IT,
     PERMISSION_CATALOG,
     PERMISSIONS_BY_CODE,
     SYSTEM_ROLE_CODES,
@@ -372,6 +373,12 @@ def _normaliser_permissions(permissions) -> list[str]:
                 f"Permission inconnue : {code}.",
                 code="permission_inconnue",
             )
+        if code == "gerer_roles":
+            raise BusinessLogicError(
+                "La gestion des rôles est réservée à l'administrateur IT et ne "
+                "peut pas être attribuée à un rôle personnalisé.",
+                code="permission_non_attribuable",
+            )
         if code not in resultat:
             resultat.append(code)
     # Ordre stable du catalogue pour faciliter l'affichage.
@@ -450,10 +457,15 @@ def modifier_role(
     **_ignored,
 ) -> RoleMetier:
     if role.est_systeme or role.code in SYSTEM_ROLE_CODES:
-        raise BusinessLogicError(
-            "Les rôles système sont protégés et ne peuvent pas être modifiés.",
-            code="role_systeme_protege",
-        )
+        identite_modifiee = (
+            libelle is not None and libelle.strip() != role.libelle
+        ) or (description is not None and description.strip() != role.description)
+        if role.code != OPERATEUR_IT or identite_modifiee:
+            raise BusinessLogicError(
+                "Les rôles système sont protégés : seuls les privilèges de "
+                "l'opérateur IT peuvent être modifiés.",
+                code="role_systeme_protege",
+            )
     _assert_peut_accorder(acteur, role.permissions)
     if libelle is not None:
         libelle = libelle.strip()
