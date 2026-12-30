@@ -17,11 +17,12 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection, transaction
 
-from apps.core.cache import CacheKeys, invalidate, invalidate_prefix
+from apps.core.cache import CacheKeys, invalidate
 
 # Ordre imposé par les ForeignKey PROTECT (et les cascades de lignes).
 # Chaque entrée est un couple (application, modèle).
 ORDRE_SUPPRESSION: tuple[tuple[str, str], ...] = (
+    ("tracking", "NotificationAlerte"),
     ("tracking", "RetourConsommable"),
     ("tracking", "InstallationConsommable"),
     ("tracking", "ReleveCompteur"),
@@ -30,6 +31,7 @@ ORDRE_SUPPRESSION: tuple[tuple[str, str], ...] = (
     ("inventory", "Affectation"),
     ("inventory", "Dotation"),
     ("inventory", "Approvisionnement"),
+    ("catalog", "HistoriqueStatutInvestissement"),
     ("catalog", "Investissement"),
     ("catalog", "Consommable"),
     ("catalog", "Compatibilite"),
@@ -103,9 +105,7 @@ class Command(BaseCommand):
         invalidate(
             CacheKeys.TYPES_INVESTISSEMENT_LIST,
             CacheKeys.TYPES_CONSOMMABLE_LIST,
-            CacheKeys.DASHBOARD_IT_SUMMARY,
         )
-        invalidate_prefix("catalog:dept:")
 
         self.stdout.write(
             self.style.SUCCESS(

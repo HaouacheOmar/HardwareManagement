@@ -10,11 +10,11 @@ urlpatterns = [
     path("healthz/", health_check, name="healthz"),
     path("admin/", admin.site.urls),
 
-    # OpenAPI 3 Schema & Swagger UI (désactivés en production par défaut)
+    # Documentation de l'API (désactivée en production par défaut)
     path("api/schema/", ApiSchemaView.as_view(), name="schema"),
     path("api/docs/", ApiDocsView.as_view(url_name="schema"), name="swagger-ui"),
 
-    # Modular Domain APIs (v1)
+    # API de l'application (v1)
     path("api/v1/", include("apps.organization.urls")),
     path("api/v1/catalog/", include("apps.catalog.urls")),
     path("api/v1/inventory/", include("apps.inventory.urls")),

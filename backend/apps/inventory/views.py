@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from io import BytesIO
 
 from django.http import FileResponse, Http404
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
-from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.core.api import DATE_RANGE_PARAMETERS, get_or_404, parse_int_param
 from apps.core.date_filters import parse_date_range
 from apps.core.pagination import PaginatedResponseMixin
 from apps.organization.permissions import (
@@ -20,6 +20,7 @@ from apps.organization.permissions import (
 )
 
 from . import selectors, services
+from .bons import Bon, generer_bon_affectation, generer_bon_dotation
 from .serializers import (
     AffectationCreateSerializer,
     AffectationDetailSerializer,
@@ -28,22 +29,6 @@ from .serializers import (
     DotationCreateSerializer,
     DotationDetailSerializer,
 )
-from .tasks import generer_bon_affectation_pdf, generer_bon_dotation_pdf
-
-DATE_RANGE_PARAMETERS = [
-    OpenApiParameter(
-        name="date_debut",
-        type=str,
-        required=False,
-        description="Borne inférieure inclusive (AAAA-MM-JJ).",
-    ),
-    OpenApiParameter(
-        name="date_fin",
-        type=str,
-        required=False,
-        description="Borne supérieure inclusive (AAAA-MM-JJ).",
-    ),
-]
 
 DEPARTEMENT_PARAMETER = OpenApiParameter(
     name="departement_id",
@@ -53,38 +38,17 @@ DEPARTEMENT_PARAMETER = OpenApiParameter(
 )
 
 
-def _parse_int_param(value: str | None, param_name: str) -> int | None:
-    """Convertit un paramètre de requête entier en int Python."""
-    if value is None or value == "":
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError) as exc:
-        raise DRFValidationError(
-            {param_name: f"Le paramètre '{param_name}' doit être un entier valide."}
-        ) from exc
-
-
-def _get_or_404(instance, message: str):
-    if instance is None:
-        raise Http404(message)
-    return instance
-
-
-def _bon_file_response(path_value: str, *, base_filename: str) -> FileResponse:
-    """Renvoie le bon généré en pièce jointe téléchargeable."""
-    path = Path(path_value)
-    if not path.exists():
-        raise Http404("Bon introuvable.")
-
-    is_pdf = path.suffix.lower() == ".pdf"
-    filename = f"{base_filename}.pdf" if is_pdf else f"{base_filename}.html"
-    content_type = "application/pdf" if is_pdf else "text/html; charset=utf-8"
+def _bon_file_response(bon: Bon, *, base_filename: str) -> FileResponse:
+    """Renvoie le bon en pièce jointe téléchargeable."""
     return FileResponse(
-        path.open("rb"),
+        BytesIO(bon.contenu),
         as_attachment=True,
-        filename=filename,
-        content_type=content_type,
+        filename=f"{base_filename}.{bon.extension}",
+        content_type=(
+            "application/pdf"
+            if bon.extension == "pdf"
+            else "text/html; charset=utf-8"
+        ),
     )
 
 
@@ -140,7 +104,7 @@ class ApprovisionnementDetailAPIView(APIView):
         tags=["Mouvements - Approvisionnements"],
     )
     def get(self, request, pk: int):
-        approvisionnement = _get_or_404(
+        approvisionnement = get_or_404(
             selectors.get_approvisionnement_by_id(
                 approvisionnement_id=pk, user=request.user
             ),
@@ -169,7 +133,7 @@ class AffectationListCreateAPIView(PaginatedResponseMixin, APIView):
             user=request.user,
             date_debut=date_debut,
             date_fin=date_fin,
-            departement_id=_parse_int_param(
+            departement_id=parse_int_param(
                 request.query_params.get("departement_id"),
                 "departement_id",
             ),
@@ -190,7 +154,7 @@ class AffectationListCreateAPIView(PaginatedResponseMixin, APIView):
             operateur_it=request.user,
             **serializer.validated_data,
         )
-        affectation = _get_or_404(
+        affectation = get_or_404(
             selectors.get_affectation_by_id(
                 affectation_id=affectation.pk,
                 user=request.user,
@@ -212,7 +176,7 @@ class AffectationDetailAPIView(APIView):
         tags=["Mouvements - Affectations"],
     )
     def get(self, request, pk: int):
-        affectation = _get_or_404(
+        affectation = get_or_404(
             selectors.get_affectation_by_id(affectation_id=pk, user=request.user),
             "Affectation introuvable.",
         )
@@ -235,9 +199,8 @@ class AffectationBonPDFAPIView(APIView):
             user=request.user,
         ):
             raise Http404("Affectation introuvable.")
-        path = generer_bon_affectation_pdf(pk)
         return _bon_file_response(
-            path,
+            generer_bon_affectation(pk),
             base_filename=f"bon-affectation-{pk}",
         )
 
@@ -262,7 +225,7 @@ class DotationListCreateAPIView(PaginatedResponseMixin, APIView):
             user=request.user,
             date_debut=date_debut,
             date_fin=date_fin,
-            departement_id=_parse_int_param(
+            departement_id=parse_int_param(
                 request.query_params.get("departement_id"),
                 "departement_id",
             ),
@@ -283,7 +246,7 @@ class DotationListCreateAPIView(PaginatedResponseMixin, APIView):
             operateur_it=request.user,
             **serializer.validated_data,
         )
-        dotation = _get_or_404(
+        dotation = get_or_404(
             selectors.get_dotation_by_id(
                 dotation_id=dotation.pk,
                 user=request.user,
@@ -305,7 +268,7 @@ class DotationDetailAPIView(APIView):
         tags=["Mouvements - Dotations"],
     )
     def get(self, request, pk: int):
-        dotation = _get_or_404(
+        dotation = get_or_404(
             selectors.get_dotation_by_id(dotation_id=pk, user=request.user),
             "Dotation introuvable.",
         )
@@ -328,8 +291,7 @@ class DotationBonPDFAPIView(APIView):
             user=request.user,
         ):
             raise Http404("Dotation introuvable.")
-        path = generer_bon_dotation_pdf(pk)
         return _bon_file_response(
-            path,
+            generer_bon_dotation(pk),
             base_filename=f"bon-dotation-{pk}",
         )

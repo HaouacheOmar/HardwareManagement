@@ -6,6 +6,7 @@ est appliquée ici, jamais dans les vues.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Iterable
 
@@ -28,6 +29,8 @@ from .rbac import (
     permissions_for_role,
     user_permissions,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _invalidate_departements_cache() -> None:
@@ -335,6 +338,24 @@ def reinitialiser_mot_de_passe(
     return employe
 
 
+def modifier_profil(employe: Employe, **champs) -> Employe:
+    """Met à jour le nom, le prénom ou le téléphone de l'employé connecté."""
+    ancien_nom = employe.nom_complet
+    for champ, valeur in champs.items():
+        setattr(employe, champ, valeur)
+    employe.save(update_fields=list(champs))
+    if employe.nom_complet != ancien_nom:
+        # Le nom figure sur les bons : on garde une trace de son changement.
+        # Niveau WARNING, car la production n'écrit pas les messages INFO.
+        logger.warning(
+            "Employé %s : nom changé de « %s » à « %s ».",
+            employe.pk,
+            ancien_nom,
+            employe.nom_complet,
+        )
+    return employe
+
+
 @transaction.atomic
 def changer_mot_de_passe(
     employe: Employe,
@@ -389,7 +410,8 @@ def _normaliser_permissions(permissions) -> list[str]:
 
 def _generate_role_code(libelle: str) -> str:
     base = re.sub(r"[^A-Za-z0-9]+", "_", (libelle or "").strip()).strip("_").upper()
-    base = base or "ROLE_PERSONNALISE"
+    # La colonne accepte 50 caractères : on garde 4 places pour un suffixe « _99 ».
+    base = base[:46].rstrip("_") or "ROLE_PERSONNALISE"
     code = base
     suffix = 2
     while RoleMetier.objects.filter(code__iexact=code).exists():
@@ -436,14 +458,13 @@ def creer_role(
     else:
         code = _generate_role_code(libelle)
 
-    role = RoleMetier.objects.create(
+    return RoleMetier.objects.create(
         code=code,
         libelle=libelle,
         description=(description or "").strip(),
         est_systeme=False,
         permissions=permissions_validees,
     )
-    return role
 
 
 @transaction.atomic
@@ -454,7 +475,6 @@ def modifier_role(
     description: str | None = None,
     permissions=None,
     acteur: Employe | None = None,
-    **_ignored,
 ) -> RoleMetier:
     if role.est_systeme or role.code in SYSTEM_ROLE_CODES:
         identite_modifiee = (

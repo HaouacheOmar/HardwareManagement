@@ -316,8 +316,10 @@ class RetourConsommable(AuditRecordMixin, models.Model):
             ),
             models.UniqueConstraint(
                 fields=["consommable"],
-                condition=Q(consommable__isnull=False),
-                name="uq_retour_consommable_not_null",
+                condition=Q(
+                    consommable__isnull=False, verdict_diagnostic__isnull=True
+                ),
+                name="uq_retour_ouvert_consommable",
             ),
         ]
 

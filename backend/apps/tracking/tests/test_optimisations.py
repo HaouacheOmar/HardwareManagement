@@ -28,10 +28,6 @@ from apps.tracking.models import (
     ReleveCompteur,
     RetourConsommable,
 )
-from apps.tracking.tasks import (
-    _bornes_mois,
-    generer_rapport_mensuel_compteurs,
-)
 
 
 class TrackingOptimisationTestCase(TestCase):
@@ -191,6 +187,21 @@ class TrackingOptimisationTestCase(TestCase):
         investissement.save(update_fields=["adresse_ip", "snmp_actif"])
 
     def _creer_retour_non_tracable(self, quantite: int = 2):
+        inventory_services.enregistrer_approvisionnement(
+            operateur_it=self.gestionnaire,
+            type_consommable=self.type_papier,
+            type_mouvement=Approvisionnement.TypeMouvement.STOCKAGE_INITIAL,
+            quantite_ajoutee=quantite,
+        )
+        inventory_services.creer_dotation(
+            operateur_it=self.gestionnaire,
+            dept_source=self.it,
+            dept_destinataire=self.rh,
+            employe_transmetteur="Karim Bensalem",
+            lignes=[
+                {"type_consommable": self.type_papier, "quantite_dotee": quantite}
+            ],
+        )
         return services.declarer_retour_consommable(
             declarant=self.employe_rh,
             type_consommable=self.type_papier,
@@ -374,84 +385,6 @@ class TrackingOptimisationTestCase(TestCase):
             ).values_list("pk", flat=True)
         )
         self.assertEqual(debut_lendemain, {retour_lendemain.pk})
-
-    def test_rapport_mensuel_bornes_mois_et_bascule_annee(self):
-        self.assertEqual(
-            _bornes_mois(2026, 12),
-            (date(2026, 12, 1), date(2027, 1, 1)),
-        )
-        self.assertEqual(
-            _bornes_mois(2027, 1),
-            (date(2027, 1, 1), date(2027, 2, 1)),
-        )
-
-        inv_decembre = self._creer_investissement_affecte(
-            "OPT-RAP-DEC-INV"
-        )
-        inv_janvier = self._creer_investissement_affecte(
-            "OPT-RAP-JAN-INV"
-        )
-        services.enregistrer_releve_compteur(
-            operateur_it=self.gestionnaire,
-            investissement=inv_decembre,
-            date_debut_periode=date(2026, 12, 1),
-            date_fin_periode=date(2026, 12, 31),
-            compteur_debut=0,
-            compteur_fin=100,
-        )
-        services.enregistrer_releve_compteur(
-            operateur_it=self.gestionnaire,
-            investissement=inv_janvier,
-            date_debut_periode=date(2027, 1, 1),
-            date_fin_periode=date(2027, 1, 1),
-            compteur_debut=0,
-            compteur_fin=50,
-        )
-
-        retour_decembre = self._creer_retour_non_tracable(1)
-        retour_janvier = self._creer_retour_non_tracable(1)
-        RetourConsommable.objects.filter(pk=retour_decembre.pk).update(
-            date_retour=timezone.make_aware(
-                datetime(2026, 12, 31, 23, 59, 59)
-            )
-        )
-        RetourConsommable.objects.filter(pk=retour_janvier.pk).update(
-            date_retour=timezone.make_aware(datetime(2027, 1, 1, 0, 0, 0))
-        )
-
-        rapport_decembre = generer_rapport_mensuel_compteurs(
-            annee=2026, mois=12
-        )
-        rapport_janvier = generer_rapport_mensuel_compteurs(
-            annee=2027, mois=1
-        )
-
-        par_dept_dec = {
-            entree["departement"]: entree for entree in rapport_decembre
-        }
-        par_dept_jan = {
-            entree["departement"]: entree for entree in rapport_janvier
-        }
-        self.assertEqual(
-            par_dept_dec["Ressources Humaines"]["consommation_compteurs"],
-            100,
-        )
-        self.assertEqual(
-            par_dept_dec["Ressources Humaines"]["nb_releves"], 1
-        )
-        self.assertEqual(
-            par_dept_dec["Ressources Humaines"]["nb_retours"], 1
-        )
-        self.assertEqual(
-            par_dept_jan["Ressources Humaines"]["consommation_compteurs"],
-            50,
-        )
-        self.assertEqual(
-            par_dept_jan["Ressources Humaines"]["nb_releves"], 1
-        )
-        self.assertEqual(
-            par_dept_jan["Ressources Humaines"]["nb_retours"], 1
-        )
 
     # ------------------------------------------------------------------
     # Dernière lecture SNMP : contrats et requêtes
@@ -708,7 +641,7 @@ class TrackingOptimisationTestCase(TestCase):
         investissement.compteur_actuel = 4200
         investissement.save(update_fields=["compteur_actuel"])
 
-        usage = services._cloturer_installation_active(
+        usage = services.retours._cloturer_installation_active(
             consommable=consommable,
             compteur_inv_fin=None,
             prelecture_snmp=(installation.pk + 99999, 9999),
@@ -729,7 +662,7 @@ class TrackingOptimisationTestCase(TestCase):
         investissement.save(update_fields=["compteur_actuel"])
 
         with patch(
-            "apps.tracking.services._prelire_compteur_snmp_diagnostic",
+            "apps.tracking.services.retours._prelire_compteur_snmp_diagnostic",
             side_effect=[
                 (installation.pk + 99999, 9999),
                 (installation.pk, 3800),
@@ -756,7 +689,7 @@ class TrackingOptimisationTestCase(TestCase):
         )
 
         with patch(
-            "apps.tracking.services._prelire_compteur_snmp_diagnostic",
+            "apps.tracking.services.retours._prelire_compteur_snmp_diagnostic",
             return_value=None,
         ) as prelire, self.assertRaises(BusinessLogicError) as ctx:
             services.valider_diagnostic_retour(
@@ -767,7 +700,7 @@ class TrackingOptimisationTestCase(TestCase):
         self.assertEqual(ctx.exception.code, "diagnostic_concurrent")
         self.assertEqual(ctx.exception.status_code, 409)
         self.assertEqual(
-            prelire.call_count, services.MAX_TENTATIVES_DIAGNOSTIC
+            prelire.call_count, services.retours.MAX_TENTATIVES_DIAGNOSTIC
         )
         installation.refresh_from_db()
         self.assertTrue(installation.est_active)
@@ -782,7 +715,7 @@ class TrackingOptimisationTestCase(TestCase):
         self._authenticate()
 
         with patch(
-            "apps.tracking.services._prelire_compteur_snmp_diagnostic",
+            "apps.tracking.services.retours._prelire_compteur_snmp_diagnostic",
             return_value=None,
         ):
             response = self.client.post(

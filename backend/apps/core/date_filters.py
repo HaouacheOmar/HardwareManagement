@@ -8,10 +8,11 @@ normalisée par le gestionnaire DRF.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from django.db.models import QuerySet
+from django.utils import timezone
 from django.utils.dateparse import parse_date
 
 from apps.core.exceptions import BusinessLogicError
@@ -49,6 +50,11 @@ def parse_date_range(
     return date_debut, date_fin
 
 
+def _local_day_start(day: date) -> datetime:
+    """Minuit local (fuseau actif) pour une date donnée."""
+    return timezone.make_aware(datetime.combine(day, time.min))
+
+
 def filter_by_date_range(
     queryset: QuerySet,
     field_name: str,
@@ -57,10 +63,23 @@ def filter_by_date_range(
     *,
     datetime_field: bool = True,
 ) -> QuerySet:
-    """Applique une plage inclusive sur un champ date ou datetime."""
-    lookup = f"{field_name}__date" if datetime_field else field_name
+    """Garde les lignes comprises entre deux jours, bornes incluses.
+
+    Sur un champ datetime, on compare à minuit local plutôt que d'utiliser
+    ``__date`` : SQL Server peut alors se servir de l'index de la colonne.
+    """
+    if not datetime_field:
+        if date_debut is not None:
+            queryset = queryset.filter(**{f"{field_name}__gte": date_debut})
+        if date_fin is not None:
+            queryset = queryset.filter(**{f"{field_name}__lte": date_fin})
+        return queryset
+
     if date_debut is not None:
-        queryset = queryset.filter(**{f"{lookup}__gte": date_debut})
+        queryset = queryset.filter(
+            **{f"{field_name}__gte": _local_day_start(date_debut)}
+        )
     if date_fin is not None:
-        queryset = queryset.filter(**{f"{lookup}__lte": date_fin})
+        lendemain = _local_day_start(date_fin + timedelta(days=1))
+        queryset = queryset.filter(**{f"{field_name}__lt": lendemain})
     return queryset

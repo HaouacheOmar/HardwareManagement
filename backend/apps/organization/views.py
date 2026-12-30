@@ -4,8 +4,8 @@ from __future__ import annotations
 from django.conf import settings
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
-from drf_spectacular.utils import extend_schema
-from rest_framework import status
+from drf_spectacular.utils import OpenApiParameter, extend_schema, inline_serializer
+from rest_framework import serializers, status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
@@ -31,6 +31,7 @@ from .serializers import (
     EmployeWriteSerializer,
     LoginSerializer,
     MessageSerializer,
+    ProfilSerializer,
     ResetPasswordSerializer,
     RoleMetierSerializer,
     RolePermissionCatalogueSerializer,
@@ -167,6 +168,18 @@ class CurrentEmployeAPIView(APIView):
     def get(self, request):
         return Response(EmployeProfileSerializer(request.user).data)
 
+    @extend_schema(
+        summary="Modification de son propre nom et téléphone",
+        request=ProfilSerializer,
+        responses={200: EmployeProfileSerializer},
+        tags=["Authentification"],
+    )
+    def patch(self, request):
+        serializer = ProfilSerializer(request.user, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        employe = services.modifier_profil(request.user, **serializer.validated_data)
+        return Response(EmployeProfileSerializer(employe).data)
+
 
 class ChangePasswordAPIView(APIView):
     permission_classes = [IsAuthenticated]
@@ -199,8 +212,6 @@ class ChangePasswordAPIView(APIView):
         return response
 
 
-
-
 class DepartementListCreateAPIView(PaginatedResponseMixin, APIView):
     def get_permissions(self):
         if self.request.method == "POST":
@@ -209,11 +220,15 @@ class DepartementListCreateAPIView(PaginatedResponseMixin, APIView):
 
     @extend_schema(
         summary="Lister les départements",
+        parameters=[OpenApiParameter(name="search", type=str, required=False)],
         responses={200: DepartementSerializer(many=True)},
         tags=["Organisation - Départements"],
     )
     def get(self, request):
-        return self.paginated_response(selectors.list_departements(), DepartementSerializer)
+        return self.paginated_response(
+            selectors.list_departements(search=request.query_params.get("search")),
+            DepartementSerializer,
+        )
 
     @extend_schema(
         summary="Créer un département (ADMIN_IT)",
@@ -281,7 +296,6 @@ class DepartementDetailAPIView(APIView):
             **serializer.validated_data,
         )
         return Response(DepartementSerializer(departement).data)
-
 
 
 class EmployeListCreateAPIView(PaginatedResponseMixin, APIView):
@@ -531,7 +545,17 @@ class PermissionCatalogueAPIView(APIView):
 
     @extend_schema(
         summary="Lister les privilèges assignables",
-        responses={200: RolePermissionCatalogueSerializer(many=True)},
+        responses={
+            200: inline_serializer(
+                "CataloguePrivileges",
+                {
+                    "permissions": RolePermissionCatalogueSerializer(many=True),
+                    "roles_systeme": serializers.ListField(
+                        child=serializers.DictField()
+                    ),
+                },
+            )
+        },
         tags=["Organisation - Rôles"],
     )
     def get(self, request):

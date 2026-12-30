@@ -273,24 +273,37 @@ class LigneDotation(models.Model):
 
 
 class AttributionConsommable(models.Model):
-    """Pièce physique traçable remise lors d'une dotation (liaison 1-à-1)."""
+    """Pièce physique traçable remise lors d'une dotation.
+
+    Une pièce remise en stock peut être dotée de nouveau : ses anciennes
+    attributions restent comme historique et une seule est active, celle du
+    département qui détient (ou a utilisé) la pièce.
+    """
 
     dotation = models.ForeignKey(
         Dotation,
         on_delete=models.CASCADE,
         related_name="attributions",
     )
-    consommable = models.OneToOneField(
+    consommable = models.ForeignKey(
         Consommable,
         on_delete=models.PROTECT,
-        related_name="attribution",
+        related_name="attributions",
         verbose_name="consommable attribué",
     )
+    est_active = models.BooleanField("attribution en cours", default=True)
 
     class Meta:
         db_table = "inv_attribution_consommable"
         verbose_name = "attribution de consommable"
         verbose_name_plural = "attributions de consommables"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["consommable"],
+                condition=Q(est_active=True),
+                name="uq_attribution_active_consommable",
+            ),
+        ]
 
     def __str__(self) -> str:
         return f"DOT-{self.dotation_id} → {self.consommable}"

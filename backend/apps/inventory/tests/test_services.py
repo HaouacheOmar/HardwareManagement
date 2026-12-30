@@ -13,7 +13,6 @@ from apps.core.exceptions import (
 )
 from apps.inventory import selectors, services
 from apps.inventory.models import Approvisionnement
-from apps.inventory.tasks import alerter_stock_critique
 from apps.organization.models import Departement, Employe, Role
 
 
@@ -478,19 +477,4 @@ class InventoryServiceTestCase(TestCase):
         self.assertEqual(
             selectors.get_approvisionnements_for_user(user=self.transmetteur).count(),
             0,
-        )
-
-    def test_alerter_stock_critique_retourne_les_fiches_sous_seuil(self):
-        self._approvisionner_consommables(1, prefix="ALERTE")
-        self.type_cons.seuil_alerte = 5
-        self.type_cons.save(update_fields=["seuil_alerte"])
-
-        alertes = alerter_stock_critique()
-
-        self.assertTrue(
-            any(
-                alerte["categorie"] == "CONSOMMABLE"
-                and alerte["id"] == self.type_cons.pk
-                for alerte in alertes
-            )
         )

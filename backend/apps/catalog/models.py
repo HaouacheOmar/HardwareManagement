@@ -2,11 +2,11 @@ from django.db import models
 from django.db.models import Q
 
 from apps.core.models import TimeStampedModel
-from apps.organization.models import Departement
+from apps.organization.models import Departement, Employe
 
 
 class TypeInvestissement(TimeStampedModel):
-    """fiche catalogue d'un modèle d'équipement informatique."""
+    """Modèle d'équipement du catalogue, par exemple « Latitude 5440 »."""
 
     class Categorie(models.TextChoices):
         PC = "PC", "PC"
@@ -70,7 +70,7 @@ class TypeInvestissement(TimeStampedModel):
 
 
 class TypeConsommable(TimeStampedModel):
-    """fiche catalogue d'un type de consommable."""
+    """Type de consommable du catalogue, par exemple « Toner HP 59A »."""
 
     class Categorie(models.TextChoices):
         TONER = "TONER", "Toner"
@@ -145,9 +145,8 @@ class TypeConsommable(TimeStampedModel):
         return f"{self.designation} ({self.reference})"
 
 
-
 class Compatibilite(models.Model):
-    """regle de compatibilité entre un type d'investissement et un type de consommable."""
+    """Indique qu'un type de consommable convient à un type d'équipement."""
 
     type_investissement = models.ForeignKey(
         TypeInvestissement,
@@ -175,10 +174,8 @@ class Compatibilite(models.Model):
         return f"{self.type_investissement} ↔ {self.type_consommable}"
 
 
-
-
 class Investissement(TimeStampedModel):
-    """materiel physique """
+    """Équipement réel, avec son code d'inventaire et son numéro de série."""
 
     class Statut(models.TextChoices):
         EN_STOCK = "EN_STOCK", "En stock"
@@ -276,6 +273,50 @@ class Investissement(TimeStampedModel):
 
     def __str__(self):
         return f"{self.code_inventaire} – {self.type_investissement.designation}"
+
+
+class HistoriqueStatutInvestissement(models.Model):
+    """Trace d'un changement de statut : qui, quand et pourquoi."""
+
+    investissement = models.ForeignKey(
+        Investissement,
+        on_delete=models.PROTECT,
+        related_name="historique_statuts",
+        verbose_name="Équipement",
+    )
+    ancien_statut = models.CharField(
+        max_length=20,
+        choices=Investissement.Statut.choices,
+        verbose_name="Ancien statut",
+    )
+    nouveau_statut = models.CharField(
+        max_length=20,
+        choices=Investissement.Statut.choices,
+        verbose_name="Nouveau statut",
+    )
+    employe = models.ForeignKey(
+        Employe,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="+",
+        verbose_name="Auteur du changement",
+    )
+    observation = models.CharField(
+        max_length=500, blank=True, verbose_name="Observation"
+    )
+    date_changement = models.DateTimeField(
+        auto_now_add=True, verbose_name="Date du changement"
+    )
+
+    class Meta:
+        db_table = "cat_historique_statut_investissement"
+        verbose_name = "Historique de statut"
+        verbose_name_plural = "Historiques de statut"
+        ordering = ("-date_changement", "-id")
+
+    def __str__(self):
+        return f"{self.ancien_statut} → {self.nouveau_statut}"
 
 
 class Consommable(TimeStampedModel):

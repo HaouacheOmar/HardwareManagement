@@ -5,7 +5,9 @@ from unittest.mock import patch
 
 from django.conf import settings
 from django.core.cache import cache
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APIClient
 from rest_framework.throttling import ScopedRateThrottle
 
@@ -558,3 +560,76 @@ class PasswordChangeRevocationTests(OrganizationAPITestCase):
         self.assertEqual(self.client.get("/api/v1/auth/me/").status_code, 200)
         self.assertEqual(self.client.post("/api/v1/auth/refresh/").status_code, 200)
         self.assertEqual(other.post("/api/v1/auth/refresh/").status_code, 401)
+
+
+class ListesPerformantesTests(OrganizationAPITestCase):
+    def _nombre_de_requetes(self, url):
+        with CaptureQueriesContext(connection) as requetes:
+            self.assertEqual(self.client.get(url).status_code, 200)
+        return len(requetes)
+
+    def test_liste_employes_nombre_de_requetes_constant(self):
+        self.client.force_authenticate(self.admin)
+        avant = self._nombre_de_requetes("/api/v1/organization/employes/")
+        for i in range(5):
+            services.creer_employe(
+                email=f"e{i}@example.com",
+                password=STRONG_PASSWORD,
+                nom=f"Nom{i}",
+                prenom="Test",
+                departement=self.rh,
+                role=Role.EMPLOYE,
+            )
+        self.assertEqual(
+            self._nombre_de_requetes("/api/v1/organization/employes/"), avant
+        )
+
+    def test_recherche_departement(self):
+        self.client.force_authenticate(self.admin)
+        response = self.client.get(
+            "/api/v1/organization/departements/", {"search": "humaines"}
+        )
+        self.assertEqual(
+            [d["code_departement"] for d in response.data["results"]], ["RH"]
+        )
+
+
+class RoleLibelleLongTests(OrganizationAPITestCase):
+    def test_deux_libelles_longs_donnent_deux_codes_valides(self):
+        codes = [
+            services.creer_role(libelle="Responsable " * 8 + str(i)).code
+            for i in range(2)
+        ]
+        self.assertEqual(len(set(codes)), 2)
+        self.assertTrue(all(len(code) <= 50 for code in codes))
+
+
+class ProfilAPITests(OrganizationAPITestCase):
+    def test_employe_modifie_seulement_nom_prenom_et_telephone(self):
+        self.client.force_authenticate(self.employe)
+        ancien = (self.employe.email, self.employe.role, self.employe.departement_id)
+        with self.assertLogs("apps.organization.services", "WARNING") as logs:
+            response = self.client.patch(
+                "/api/v1/auth/me/",
+                {
+                    "nom": " Benali ",
+                    "telephone": "0550 00 00 00",
+                    "email": "pirate@example.com",
+                    "role": "ADMIN_IT",
+                    "departement": self.it.pk,
+                },
+                format="json",
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Benali", logs.output[0])
+        self.employe.refresh_from_db()
+        self.assertEqual(self.employe.nom, "Benali")
+        self.assertEqual(self.employe.telephone, "0550 00 00 00")
+        self.assertEqual(
+            (self.employe.email, self.employe.role, self.employe.departement_id), ancien
+        )
+
+        response = self.client.patch(
+            "/api/v1/auth/me/", {"nom": " "}, format="json"
+        )
+        self.assertEqual(response.status_code, 400)

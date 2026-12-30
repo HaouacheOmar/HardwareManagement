@@ -3,16 +3,21 @@ from rest_framework import serializers
 from apps.catalog.models import (
     Compatibilite,
     Consommable,
+    HistoriqueStatutInvestissement,
     Investissement,
     TypeConsommable,
     TypeInvestissement,
 )
+from apps.core.limites import IdListField
 from apps.organization.models import Departement
-from apps.organization.serializers import DepartementSummarySerializer
+from apps.organization.serializers import (
+    DepartementSummarySerializer,
+    EmployeSummarySerializer,
+)
 
 
 class StockAlertSerializerMixin:
-    """Mutualise le calcul et la validation du seuil d'alerte des référentiels."""
+    """Calcul et contrôle du seuil d'alerte, communs aux deux types du catalogue."""
 
     def get_est_en_alerte(self, obj) -> bool:
         return obj.quantite_stock_actuelle <= obj.seuil_alerte
@@ -26,7 +31,7 @@ class StockAlertSerializerMixin:
 
 
 class TypeConsommableSerializer(StockAlertSerializerMixin, serializers.ModelSerializer):
-    """Serializer for consumable catalog types."""
+    """Type de consommable du catalogue."""
 
     categorie_display = serializers.CharField(
         source="get_categorie_display", read_only=True
@@ -75,7 +80,7 @@ class TypeConsommableSerializer(StockAlertSerializerMixin, serializers.ModelSeri
 
 
 class TypeConsommableSummarySerializer(serializers.ModelSerializer):
-    """Compact representation of a consumable type."""
+    """Type de consommable, version courte pour les listes."""
 
     class Meta:
         model = TypeConsommable
@@ -92,7 +97,7 @@ class TypeConsommableSummarySerializer(serializers.ModelSerializer):
 class TypeInvestissementSerializer(
     StockAlertSerializerMixin, serializers.ModelSerializer
 ):
-    """Serializer for equipment catalog types."""
+    """Type d'équipement du catalogue."""
 
     categorie_display = serializers.CharField(
         source="get_categorie_display", read_only=True
@@ -127,7 +132,7 @@ class TypeInvestissementSerializer(
         ]
 
 class TypeInvestissementSummarySerializer(serializers.ModelSerializer):
-    """Compact representation of an equipment type."""
+    """Type d'équipement, version courte pour les listes."""
 
     class Meta:
         model = TypeInvestissement
@@ -142,7 +147,7 @@ class TypeInvestissementSummarySerializer(serializers.ModelSerializer):
 
 
 class TypeInvestissementDetailSerializer(TypeInvestissementSerializer):
-    """Detailed equipment type including compatible consumable types."""
+    """Type d'équipement avec ses consommables compatibles."""
 
     consommables_compatibles = TypeConsommableSummarySerializer(
         many=True, read_only=True
@@ -155,7 +160,7 @@ class TypeInvestissementDetailSerializer(TypeInvestissementSerializer):
 
 
 class CompatibiliteSerializer(serializers.ModelSerializer):
-    """Read serializer for equipment-consumable compatibility rules."""
+    """Règle de compatibilité, en lecture."""
 
     type_investissement = TypeInvestissementSummarySerializer(read_only=True)
     type_consommable = TypeConsommableSummarySerializer(read_only=True)
@@ -166,16 +171,13 @@ class CompatibiliteSerializer(serializers.ModelSerializer):
 
 
 class TypeInvestissementCompatibiliteWriteSerializer(serializers.Serializer):
-    """Write serializer for setting compatible consumable types on an equipment type."""
+    """Liste des consommables compatibles à enregistrer pour un type."""
 
-    type_consommable_ids = serializers.PrimaryKeyRelatedField(
-        queryset=TypeConsommable.objects.all(),
-        many=True,
-    )
+    type_consommable_ids = IdListField(queryset=TypeConsommable.objects.all())
 
 
 class InvestissementDetailSerializer(serializers.ModelSerializer):
-    """Read serializer for physical serialized equipment."""
+    """Équipement complet, en lecture."""
 
     type_investissement = TypeInvestissementSummarySerializer(read_only=True)
     departement_actuel = DepartementSummarySerializer(read_only=True)
@@ -207,7 +209,7 @@ class InvestissementDetailSerializer(serializers.ModelSerializer):
 
 
 class InvestissementSummarySerializer(serializers.ModelSerializer):
-    """Compact representation of a physical equipment unit."""
+    """Équipement, version courte pour les listes."""
 
     type_investissement = TypeInvestissementSummarySerializer(read_only=True)
 
@@ -225,7 +227,7 @@ class InvestissementSummarySerializer(serializers.ModelSerializer):
 
 
 class InvestissementCreateUpdateSerializer(serializers.ModelSerializer):
-    """Write serializer for creating or updating a physical equipment unit."""
+    """Saisie d'un équipement (création ou modification)."""
 
     type_investissement_id = serializers.PrimaryKeyRelatedField(
         source="type_investissement",
@@ -272,7 +274,7 @@ class CodeInventaireSerializer(serializers.Serializer):
 
 
 class InvestissementChangeStatutSerializer(serializers.Serializer):
-    """Validates status transition request for a physical equipment unit."""
+    """Demande de changement de statut d'un équipement."""
 
     statut = serializers.ChoiceField(choices=Investissement.Statut.choices)
     observation = serializers.CharField(
@@ -280,8 +282,33 @@ class InvestissementChangeStatutSerializer(serializers.Serializer):
     )
 
 
+class HistoriqueStatutSerializer(serializers.ModelSerializer):
+    """Changement de statut d'un équipement, en lecture."""
+
+    ancien_statut_display = serializers.CharField(
+        source="get_ancien_statut_display", read_only=True
+    )
+    nouveau_statut_display = serializers.CharField(
+        source="get_nouveau_statut_display", read_only=True
+    )
+    employe = EmployeSummarySerializer(read_only=True)
+
+    class Meta:
+        model = HistoriqueStatutInvestissement
+        fields = [
+            "id",
+            "ancien_statut",
+            "ancien_statut_display",
+            "nouveau_statut",
+            "nouveau_statut_display",
+            "employe",
+            "observation",
+            "date_changement",
+        ]
+
+
 class ConsommableDetailSerializer(serializers.ModelSerializer):
-    """Read serializer for unit-tracked physical consumables."""
+    """Consommable complet, en lecture."""
 
     type_consommable = TypeConsommableSummarySerializer(read_only=True)
     statut_display = serializers.CharField(
@@ -304,7 +331,7 @@ class ConsommableDetailSerializer(serializers.ModelSerializer):
 
 
 class ConsommableSummarySerializer(serializers.ModelSerializer):
-    """Compact representation of a physical consumable unit."""
+    """Consommable, version courte pour les listes."""
 
     type_consommable = TypeConsommableSummarySerializer(read_only=True)
 
@@ -320,7 +347,7 @@ class ConsommableSummarySerializer(serializers.ModelSerializer):
 
 
 class ConsommableCreateUpdateSerializer(serializers.ModelSerializer):
-    """Write serializer for creating or updating a physical consumable unit."""
+    """Saisie d'un consommable (création ou modification)."""
 
     type_consommable_id = serializers.PrimaryKeyRelatedField(
         source="type_consommable",
@@ -346,6 +373,6 @@ class ConsommableCreateUpdateSerializer(serializers.ModelSerializer):
 
 
 class ConsommableChangeStatutSerializer(serializers.Serializer):
-    """Validates status transition request for a physical consumable unit."""
+    """Demande de changement de statut d'un consommable."""
 
     statut = serializers.ChoiceField(choices=Consommable.Statut.choices)

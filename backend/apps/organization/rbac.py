@@ -1,8 +1,8 @@
 """Catalogue de permissions et résolution des privilèges par rôle.
 
-Les rôles système (ADMIN_IT, OPERATEUR_IT, EMPLOYE) sont définis ici avec
-leurs privilèges par défaut ; seuls ceux d'OPERATEUR_IT sont ajustables. Les rôles personnalisés sont persistés dans
-``RoleMetier`` et peuvent être créés/modifiés par un administrateur IT.
+Les rôles système (ADMIN_IT, OPERATEUR_IT, EMPLOYE) sont définis ici avec leurs
+privilèges par défaut ; seuls ceux d'OPERATEUR_IT sont ajustables. Les rôles
+personnalisés vivent en base (``RoleMetier``) et sont gérés par un ADMIN_IT.
 """
 
 from __future__ import annotations
@@ -105,7 +105,7 @@ SYSTEM_ROLE_DEFINITIONS = {
     },
 }
 
-# Alias historique pour les imports éventuels.
+# Privilèges par défaut, accessibles directement par code de rôle.
 DEFAULT_ROLE_PERMISSIONS = {
     code: definition["permissions"]
     for code, definition in SYSTEM_ROLE_DEFINITIONS.items()
@@ -114,67 +114,56 @@ DEFAULT_ROLE_PERMISSIONS = {
 SYSTEM_ROLE_CODES = tuple(SYSTEM_ROLE_DEFINITIONS)
 
 
-def permissions_for_role(role_code: str) -> tuple[str, ...]:
-    """Retourne les permissions effectives d'un code rôle."""
-    if not role_code:
-        return ()
-    # ADMIN_IT et EMPLOYE sont figés : résolus sans requête. OPERATEUR_IT est
-    # ajustable par ADMIN_IT et se lit donc en base, comme un rôle personnalisé.
+def permissions_for_role(role_code: str, *, roles=None) -> tuple[str, ...]:
+    """Retourne les privilèges d'un rôle à partir de son code.
+
+    Pour traiter une liste d'employés, passez ``roles`` (code -> RoleMetier)
+    déjà chargé : cela évite une requête SQL par employé.
+    """
+    # ADMIN_IT et EMPLOYE sont figés : inutile de lire la base.
     if role_code in DEFAULT_ROLE_PERMISSIONS and role_code != OPERATEUR_IT:
         return tuple(DEFAULT_ROLE_PERMISSIONS[role_code])
-    try:
+
+    if roles is None:
+        # Import local : `models` importe ce module au démarrage de Django.
         from .models import RoleMetier
-    except Exception:  # pragma: no cover - import circulaire au démarrage
-        RoleMetier = None
-    if RoleMetier is not None:
+
         role = RoleMetier.objects.filter(code=role_code).only("permissions").first()
-        if role is not None:
-            return tuple(
-                code
-                for code in (role.permissions or [])
-                if code in PERMISSIONS_BY_CODE
-            )
-    return tuple(DEFAULT_ROLE_PERMISSIONS.get(role_code, ()))
+    else:
+        role = roles.get(role_code)
+
+    if role is None:
+        return tuple(DEFAULT_ROLE_PERMISSIONS.get(role_code, ()))
+    return tuple(code for code in (role.permissions or []) if code in PERMISSIONS_BY_CODE)
 
 
-def user_permissions(user) -> tuple[str, ...]:
-    """Permissions effectives d'un employé (superutilisateur = toutes)."""
-    if not user or not getattr(user, "is_authenticated", False):
+def user_permissions(user, *, roles=None) -> tuple[str, ...]:
+    """Privilèges effectifs d'un employé (un superutilisateur les a tous)."""
+    if not user or not user.is_authenticated:
         return ()
-    if getattr(user, "is_superuser", False):
+    if user.is_superuser:
         return ALL_PERMISSION_CODES
-    if not getattr(user, "est_actif", False):
+    if not user.est_actif:
         return ()
-    return permissions_for_role(getattr(user, "role", ""))
+    return permissions_for_role(user.role, roles=roles)
 
 
 def user_has_permission(user, permission_code: str, *, require_it: bool = True) -> bool:
-    """Indique si l'utilisateur possède un privilège (et appartient à l'IT si requis)."""
-    if not user or not getattr(user, "is_authenticated", False):
+    """Indique si l'employé possède un privilège (et appartient à l'IT si requis)."""
+    if not user or not user.is_authenticated:
         return False
-    if getattr(user, "is_superuser", False):
+    if user.is_superuser:
         return True
-    if not getattr(user, "est_actif", False):
+    if require_it and not user.est_du_service_it:
         return False
-    if require_it:
-        departement = getattr(user, "departement", None)
-        if not (departement and getattr(departement, "est_service_it", False)):
-            return False
     return permission_code in user_permissions(user)
 
 
-
 def user_can_handle_snmp_mismatch(user) -> bool:
-    """Audience des alertes SNMP : ADMIN_IT et Opérateur IT actifs du service IT."""
-    if not user or not getattr(user, "is_authenticated", False):
+    """Alertes SNMP : réservées à l'ADMIN_IT et à l'Opérateur IT du service IT."""
+    if not user or not user.is_authenticated:
         return False
-    if getattr(user, "is_superuser", False):
-        return True
-    if not getattr(user, "est_actif", False):
-        return False
-    departement = getattr(user, "departement", None)
-    if not (departement and getattr(departement, "est_service_it", False)):
-        return False
-    if getattr(user, "role", None) not in IT_ROLES:
-        return False
-    return "corriger_equipement_snmp" in user_permissions(user)
+    return user.is_superuser or (
+        user.role in IT_ROLES
+        and user_has_permission(user, "corriger_equipement_snmp")
+    )

@@ -87,7 +87,6 @@ ASGI_APPLICATION = "config.asgi.application"
 AUTH_USER_MODEL = "organization.Employe"
 
 
-
 USE_TZ = True
 LANGUAGE_CODE = "fr-fr"
 TIME_ZONE = "Europe/Paris"
@@ -98,8 +97,6 @@ AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
     {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
 ]
-
-
 
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
@@ -134,6 +131,8 @@ REST_FRAMEWORK = {
         "change_password": os.getenv("CHANGE_PASSWORD_THROTTLE_RATE", "5/min"),
         "reset_password": os.getenv("RESET_PASSWORD_THROTTLE_RATE", "20/min"),
         "toggle_active": os.getenv("TOGGLE_ACTIVE_THROTTLE_RATE", "30/min"),
+        # Tests et lectures SNMP, par utilisateur.
+        "snmp": os.getenv("SNMP_THROTTLE_RATE", "20/min"),
     },
 }
 
@@ -219,3 +218,9 @@ CELERY_BEAT_SCHEDULE = {
 SNMP_DEFAULT_COMMUNITY = os.getenv("SNMP_DEFAULT_COMMUNITY", "public")
 SNMP_TIMEOUT = float(os.getenv("SNMP_TIMEOUT", "2"))
 SNMP_RETRIES = int(os.getenv("SNMP_RETRIES", "1"))
+# Nombre d'équipements interrogés en même temps par la lecture planifiée.
+SNMP_LECTURES_SIMULTANEES = int(os.getenv("SNMP_LECTURES_SIMULTANEES", "10"))
+
+# Bons PDF créés en même temps, et attente maximale avant de répondre « occupé ».
+PDF_MAX_SIMULTANES = int(os.getenv("PDF_MAX_SIMULTANES", "2"))
+PDF_ATTENTE_SECONDES = float(os.getenv("PDF_ATTENTE_SECONDES", "5"))

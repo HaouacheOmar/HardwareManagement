@@ -65,6 +65,14 @@ class ServiceITRequisError(BusinessLogicError):
     default_message = "Seul le service Informatique peut effectuer cette opération."
 
 
+class ServiceOccupeError(BusinessLogicError):
+    """Le serveur fait déjà trop de travaux lourds : il faut réessayer bientôt."""
+
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    default_code = "service_occupe"
+    default_message = "Le serveur est occupé. Réessayez dans quelques secondes."
+
+
 class AuthentificationError(BusinessLogicError):
     """Identifiants invalides ou compte désactivé (UC-01)."""
 

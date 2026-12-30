@@ -12,11 +12,11 @@ from .models import Departement, Employe
 DEPARTEMENTS_CACHE_TIMEOUT = 3600
 
 
-def list_departements() -> list[dict]:
-    """Liste des départements, servie depuis Redis quand c'est possible.
+def list_departements(*, search: str | None = None) -> list[dict]:
+    """Liste des départements, servie depuis le cache quand c'est possible.
 
-    Le cache stocke des dictionnaires sérialisables (jamais des QuerySet) afin
-    de rester compatible avec des instances Django stateless.
+    ``search`` cherche dans le nom et le code. Il y a peu de départements : on
+    filtre la liste en cache plutôt que d'interroger la base.
     """
 
     def load() -> list[dict]:
@@ -29,11 +29,20 @@ def list_departements() -> list[dict]:
             )
         )
 
-    return get_or_set(
+    departements = get_or_set(
         CacheKeys.DEPARTEMENTS_ALL,
         load,
         timeout=DEPARTEMENTS_CACHE_TIMEOUT,
     )
+    terme = (search or "").strip().lower()
+    if not terme:
+        return departements
+    return [
+        departement
+        for departement in departements
+        if terme in departement["nom_departement"].lower()
+        or terme in departement["code_departement"].lower()
+    ]
 
 
 def list_employes(*, search: str | None = None) -> QuerySet[Employe]:
@@ -51,7 +60,3 @@ def list_employes(*, search: str | None = None) -> QuerySet[Employe]:
             | Q(email__icontains=search)
         )
     return queryset
-
-
-def get_employe(pk: int) -> Employe:
-    return Employe.objects.select_related("departement").get(pk=pk)

@@ -3,10 +3,12 @@
 from datetime import date, datetime
 from unittest.mock import AsyncMock, patch
 
+from django.core.cache import cache
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
+from rest_framework.throttling import ScopedRateThrottle
 
 from apps.catalog.models import (
     Compatibilite,
@@ -149,6 +151,22 @@ class TrackingAPITestCase(TestCase):
         )
         investissement.refresh_from_db()
         return investissement
+
+    def _doter_papier(self) -> None:
+        """Donne 10 ramettes au département RH."""
+        inventory_services.enregistrer_approvisionnement(
+            operateur_it=self.gestionnaire,
+            type_consommable=self.type_papier,
+            type_mouvement=Approvisionnement.TypeMouvement.STOCKAGE_INITIAL,
+            quantite_ajoutee=10,
+        )
+        inventory_services.creer_dotation(
+            operateur_it=self.gestionnaire,
+            dept_source=self.it,
+            dept_destinataire=self.rh,
+            employe_transmetteur="Karim Bensalem",
+            lignes=[{"type_consommable": self.type_papier, "quantite_dotee": 10}],
+        )
 
     def _creer_toner_dote(
         self, prefix: str, *, dept: Departement | None = None
@@ -394,7 +412,7 @@ class TrackingAPITestCase(TestCase):
 
     def test_installer_un_equipement_configure_le_snmp(self):
         investissement = self._creer_investissement_affecte("API-EQPT-SNMP")
-        self._authenticate(self.employe_rh)
+        self._authenticate()
 
         response = self.client.post(
             reverse("tracking:installation-equipement"),
@@ -420,7 +438,7 @@ class TrackingAPITestCase(TestCase):
 
     def test_installer_un_equipement_accepte_snmp_v1(self):
         investissement = self._creer_investissement_affecte("API-EQPT-V1")
-        self._authenticate(self.employe_rh)
+        self._authenticate()
 
         response = self.client.post(
             reverse("tracking:installation-equipement"),
@@ -437,9 +455,9 @@ class TrackingAPITestCase(TestCase):
         investissement.refresh_from_db()
         self.assertEqual(investissement.snmp_version, "v1")
 
-    def test_installer_un_equipement_refuse_un_autre_departement(self):
+    def test_installer_un_equipement_est_reserve_au_service_it(self):
         investissement = self._creer_investissement_affecte("API-EQPT-AUTRE")
-        self._authenticate(self.employe_fin)
+        self._authenticate(self.employe_rh)
 
         response = self.client.post(
             reverse("tracking:installation-equipement"),
@@ -451,7 +469,7 @@ class TrackingAPITestCase(TestCase):
             format="json",
         )
 
-        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.status_code, 403)
         investissement.refresh_from_db()
         self.assertIsNone(investissement.adresse_ip)
 
@@ -522,7 +540,7 @@ class TrackingAPITestCase(TestCase):
         investissement.snmp_port = 161
         investissement.snmp_version = "v2c"
         investissement.save()
-        self._authenticate(self.employe_rh)
+        self._authenticate()
 
         response = self.client.post(
             reverse("tracking:installation-equipement"),
@@ -551,7 +569,7 @@ class TrackingAPITestCase(TestCase):
 
     def test_tester_connexion_snmp_endpoint_succes(self):
         investissement = self._creer_investissement_affecte("API-TEST-SNMP-OK")
-        self._authenticate(self.employe_rh)
+        self._authenticate()
 
         resultat = snmp.ResultatTestSNMP(
             statut=LectureSNMP.Statut.SUCCES,
@@ -579,10 +597,8 @@ class TrackingAPITestCase(TestCase):
         self.assertEqual(response.data["duree_ms"], 34)
         self.assertEqual(mock_test.call_args.kwargs["adresse_ip"], "10.10.20.30")
 
-    def test_tester_connexion_snmp_endpoint_refuse_autre_departement(self):
-        investissement = self._creer_investissement_affecte(
-            "API-TEST-SNMP-FIN", dept=self.fin
-        )
+    def test_tester_connexion_snmp_est_reserve_au_service_it(self):
+        investissement = self._creer_investissement_affecte("API-TEST-SNMP-RH")
         self._authenticate(self.employe_rh)
 
         response = self.client.post(
@@ -594,8 +610,7 @@ class TrackingAPITestCase(TestCase):
             format="json",
         )
 
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.data["code"], "departement_incompatible")
+        self.assertEqual(response.status_code, 403)
 
     # ------------------------------------------------------------------
     # Relevés de compteurs
@@ -1015,6 +1030,7 @@ class TrackingAPITestCase(TestCase):
         self.assertEqual(hors_plage.data["count"], 0)
 
     def test_liste_retours_filtree_par_dates(self):
+        self._doter_papier()
         retour = services.declarer_retour_consommable(
             declarant=self.employe_rh,
             type_consommable=self.type_papier,
@@ -1035,3 +1051,41 @@ class TrackingAPITestCase(TestCase):
         self.assertEqual(dans_la_plage.status_code, 200)
         self.assertEqual(dans_la_plage.data["count"], 1)
         self.assertEqual(hors_plage.data["count"], 0)
+
+    def test_filtre_est_traite(self):
+        _, consommable, _ = self._preparer_installation("API-FILTRE")
+        retour = services.declarer_retour_consommable(
+            declarant=self.employe_rh,
+            type_consommable=self.type_cons,
+            quantite_retournee=1,
+            motif_retour="Cartouche vide",
+            consommable=consommable,
+        )
+        self._authenticate()
+        url = reverse("tracking:retour-list-create")
+
+        en_attente = self.client.get(url, {"est_traite": "false"}).data["results"]
+        traites = self.client.get(url, {"est_traite": "true"}).data["results"]
+
+        self.assertEqual([r["id"] for r in en_attente], [retour.pk])
+        self.assertEqual(traites, [])
+
+    def test_tests_et_lectures_snmp_partagent_une_limite(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self._authenticate()
+        urls = [
+            reverse("tracking:installation-equipement-tester-snmp"),
+            reverse("tracking:releve-compteur-lire-snmp"),
+        ]
+        with patch.dict(ScopedRateThrottle.THROTTLE_RATES, {"snmp": "2/min"}):
+            codes = [
+                self.client.post(url, {}, format="json").status_code
+                for url in (*urls, urls[0])
+            ]
+            self.assertEqual(codes, [400, 400, 429])
+
+            # La limite est propre à chaque utilisateur.
+            self._authenticate(self.admin_it)
+            response = self.client.post(urls[0], {}, format="json")
+            self.assertEqual(response.status_code, 400)

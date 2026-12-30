@@ -37,11 +37,7 @@ class Command(BaseCommand):
                 )
                 return
         else:
-            equipements = list(
-                Investissement.objects.filter(snmp_actif=True)
-                .exclude(adresse_ip__isnull=True)
-                .order_by("code_inventaire")
-            )
+            equipements = list(snmp.equipements_supervises())
 
         if not equipements:
             self.stdout.write("Aucun équipement supervisable configuré.")
@@ -49,11 +45,8 @@ class Command(BaseCommand):
 
         succes = 0
         echecs = 0
-        for equipement in equipements:
-            lecture = snmp.lire_compteur(
-                investissement=equipement,
-                source=LectureSNMP.Source.PLANIFIE,
-            )
+        for lecture in snmp.lire_compteurs(equipements):
+            equipement = lecture.investissement
             if lecture.statut == LectureSNMP.Statut.SUCCES:
                 succes += 1
                 self.stdout.write(

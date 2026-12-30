@@ -1,8 +1,8 @@
 """Requêtes de lecture optimisées de l'historique des mouvements.
 
 Chaque fonction applique le cloisonnement par département : le service
-informatique voit tout, un autre département ne voit que les mouvements dont
-il est émetteur ou destinataire.
+informatique voit tout, un autre département ne voit que les bons qui lui
+sont destinés.
 """
 
 from __future__ import annotations
@@ -11,7 +11,6 @@ from datetime import date
 
 from django.db.models import Prefetch, Q, QuerySet
 
-from apps.catalog.models import Consommable, Investissement
 from apps.core.date_filters import filter_by_date_range
 from apps.organization.models import Employe
 
@@ -25,21 +24,15 @@ from .models import (
 )
 
 
-def _is_it_department(user: Employe) -> bool:
-    departement = getattr(user, "departement", None)
-    return bool(departement and departement.est_service_it)
-
-
 def _visible_departments_filter(user: Employe) -> Q:
     """Clause de visibilité : IT = tout, sinon uniquement le département bénéficiaire.
 
     Les mouvements sont émis par le service IT : un département ne voit donc que
     les bons dont il est destinataire (équipements affectés / consommables dotés).
     """
-    if _is_it_department(user):
+    if user.est_du_service_it:
         return Q()
     return Q(dept_destinataire_id=user.departement_id)
-
 
 
 def get_approvisionnements_for_user(
@@ -55,7 +48,7 @@ def get_approvisionnements_for_user(
         "type_consommable",
     ).order_by("-date_mouvement", "-id")
 
-    if not _is_it_department(user):
+    if not user.est_du_service_it:
         return qs.none()
     return filter_by_date_range(qs, "date_mouvement", date_debut, date_fin)
 
@@ -68,7 +61,6 @@ def get_approvisionnement_by_id(
     ).first()
 
 
-
 def _lignes_affectation_queryset() -> QuerySet[LigneAffectation]:
     return LigneAffectation.objects.select_related(
         "investissement__type_investissement",
@@ -76,7 +68,8 @@ def _lignes_affectation_queryset() -> QuerySet[LigneAffectation]:
     )
 
 
-def _base_affectation_queryset() -> QuerySet[Affectation]:
+def bons_affectation() -> QuerySet[Affectation]:
+    """Bons d'affectation avec tout ce qu'il faut pour les afficher ou les imprimer."""
     return Affectation.objects.select_related(
         "dept_source",
         "dept_destinataire",
@@ -97,7 +90,7 @@ def get_affectations_for_user(
 
     ``departement_id`` filtre sur le département bénéficiaire (destinataire).
     """
-    qs = _base_affectation_queryset().filter(_visible_departments_filter(user))
+    qs = bons_affectation().filter(_visible_departments_filter(user))
     if departement_id is not None:
         qs = qs.filter(dept_destinataire_id=departement_id)
     return filter_by_date_range(
@@ -124,8 +117,6 @@ def affectation_exists_for_user(
     )
 
 
-
-
 def _lignes_dotation_queryset() -> QuerySet[LigneDotation]:
     return LigneDotation.objects.select_related("type_consommable")
 
@@ -136,7 +127,8 @@ def _attributions_dotation_queryset() -> QuerySet[AttributionConsommable]:
     )
 
 
-def _base_dotation_queryset() -> QuerySet[Dotation]:
+def bons_dotation() -> QuerySet[Dotation]:
+    """Bons de dotation avec tout ce qu'il faut pour les afficher ou les imprimer."""
     return Dotation.objects.select_related(
         "dept_source",
         "dept_destinataire",
@@ -158,7 +150,7 @@ def get_dotations_for_user(
 
     ``departement_id`` filtre sur le département bénéficiaire (destinataire).
     """
-    qs = _base_dotation_queryset().filter(_visible_departments_filter(user))
+    qs = bons_dotation().filter(_visible_departments_filter(user))
     if departement_id is not None:
         qs = qs.filter(dept_destinataire_id=departement_id)
     return filter_by_date_range(
@@ -179,28 +171,3 @@ def dotation_exists_for_user(*, dotation_id: int, user: Employe) -> bool:
         .filter(_visible_departments_filter(user))
         .exists()
     )
-
-
-
-def list_investissements_disponibles(
-    *, type_investissement_id: int | None = None
-) -> QuerySet[Investissement]:
-    """Appareils physiques en stock, éventuellement filtrés par modèle."""
-    qs = Investissement.objects.select_related("type_investissement").filter(
-        statut=Investissement.Statut.EN_STOCK
-    )
-    if type_investissement_id is not None:
-        qs = qs.filter(type_investissement_id=type_investissement_id)
-    return qs.order_by("code_inventaire")
-
-
-def list_consommables_disponibles(
-    *, type_consommable_id: int | None = None
-) -> QuerySet[Consommable]:
-    """Pièces physiques de consommables encore en stock."""
-    qs = Consommable.objects.select_related("type_consommable").filter(
-        statut=Consommable.Statut.EN_STOCK
-    )
-    if type_consommable_id is not None:
-        qs = qs.filter(type_consommable_id=type_consommable_id)
-    return qs.order_by("type_consommable_id", "code_barre_lot")

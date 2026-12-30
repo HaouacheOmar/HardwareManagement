@@ -11,13 +11,7 @@ from apps.catalog.models import (
     TypeConsommable,
     TypeInvestissement,
 )
-from apps.catalog.selectors import (
-    CACHE_KEY_DEPT_ASSETS,
-    CACHE_KEY_TYPES_CONS_LIST,
-    CACHE_KEY_TYPES_INV_LIST,
-)
 from apps.catalog.services import (
-    add_compatibilite,
     adjust_type_consommable_stock,
     adjust_type_investissement_stock,
     change_consommable_statut,
@@ -26,7 +20,6 @@ from apps.catalog.services import (
     create_investissement,
     create_type_consommable,
     create_type_investissement,
-    remove_compatibilite,
     set_type_investissement_compatibilites,
     update_consommable,
     update_investissement,
@@ -34,6 +27,7 @@ from apps.catalog.services import (
     update_type_consommable,
     update_type_investissement,
 )
+from apps.core.cache import CacheKeys
 from apps.organization.models import Departement
 
 
@@ -42,7 +36,7 @@ class TypeInvestissementServiceTests(TestCase):
         cache.clear()
 
     def test_create_and_update_type_investissement(self):
-        cache.set(CACHE_KEY_TYPES_INV_LIST, ["stale"])
+        cache.set(CacheKeys.TYPES_INVESTISSEMENT_LIST, ["stale"])
         with self.captureOnCommitCallbacks(execute=True):
             type_inv = create_type_investissement(
                 designation="Imprimante Laser",
@@ -52,7 +46,7 @@ class TypeInvestissementServiceTests(TestCase):
                 unite_compteur=TypeInvestissement.UniteCompteur.PAGES,
                 seuil_alerte=2,
             )
-        self.assertIsNone(cache.get(CACHE_KEY_TYPES_INV_LIST))
+        self.assertIsNone(cache.get(CacheKeys.TYPES_INVESTISSEMENT_LIST))
         self.assertEqual(type_inv.quantite_stock_actuelle, 0)
         self.assertEqual(type_inv.seuil_alerte, 2)
 
@@ -137,20 +131,12 @@ class CompatibiliteServiceTests(TestCase):
             unite_mesure=TypeConsommable.UniteMesure.UNITE,
         )
 
-    def test_add_remove_and_set_compatibilites(self):
-        c1 = add_compatibilite(
+    def test_set_compatibilites_remplace_la_matrice(self):
+        set_type_investissement_compatibilites(
             type_investissement=self.type_inv,
-            type_consommable=self.cons_a,
+            type_consommables=[self.cons_a],
         )
-        # Idempotent
-        c1_again = add_compatibilite(
-            type_investissement=self.type_inv,
-            type_consommable=self.cons_a,
-        )
-        self.assertEqual(c1.pk, c1_again.pk)
-        self.assertEqual(Compatibilite.objects.count(), 1)
 
-        # Replace with cons_b only
         result = set_type_investissement_compatibilites(
             type_investissement=self.type_inv,
             type_consommables=[self.cons_b],
@@ -158,9 +144,9 @@ class CompatibiliteServiceTests(TestCase):
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0].type_consommable_id, self.cons_b.pk)
 
-        remove_compatibilite(
+        set_type_investissement_compatibilites(
             type_investissement=self.type_inv,
-            type_consommable=self.cons_b,
+            type_consommables=[],
         )
         self.assertEqual(Compatibilite.objects.count(), 0)
 
@@ -170,7 +156,7 @@ class TypeConsommableServiceTests(TestCase):
         cache.clear()
 
     def test_create_and_update_type_consommable(self):
-        cache.set(CACHE_KEY_TYPES_CONS_LIST, ["stale"])
+        cache.set(CacheKeys.TYPES_CONSOMMABLE_LIST, ["stale"])
         with self.captureOnCommitCallbacks(execute=True):
             type_cons = create_type_consommable(
                 designation="Toner 59A",
@@ -181,7 +167,7 @@ class TypeConsommableServiceTests(TestCase):
                 rendement_theorique=3000,
                 seuil_alerte=3,
             )
-        self.assertIsNone(cache.get(CACHE_KEY_TYPES_CONS_LIST))
+        self.assertIsNone(cache.get(CacheKeys.TYPES_CONSOMMABLE_LIST))
         self.assertEqual(type_cons.rendement_theorique, 3000)
 
         updated = update_type_consommable(
@@ -267,7 +253,6 @@ class InvestissementServiceTests(TestCase):
         self.assertEqual(self.type_inv.quantite_stock_actuelle, 1)
 
     def test_create_investissement_with_departement_starts_affecte_without_stock_increment(self):
-        cache.set(CACHE_KEY_DEPT_ASSETS.format(departement_id=self.dept_rh.pk), ["stale"])
         with self.captureOnCommitCallbacks(execute=True):
             inv = create_investissement(
                 type_investissement=self.type_inv,
@@ -279,9 +264,6 @@ class InvestissementServiceTests(TestCase):
         self.assertEqual(inv.statut, Investissement.Statut.AFFECTE)
         self.assertEqual(inv.departement_actuel, self.dept_rh)
         self.assertEqual(self.type_inv.quantite_stock_actuelle, 0)
-        self.assertIsNone(
-            cache.get(CACHE_KEY_DEPT_ASSETS.format(departement_id=self.dept_rh.pk))
-        )
 
     def test_update_investissement_and_disallowed_field(self):
         inv = create_investissement(

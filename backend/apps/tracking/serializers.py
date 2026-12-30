@@ -11,6 +11,7 @@ from apps.catalog.serializers import (
     InvestissementSummarySerializer,
     TypeConsommableSummarySerializer,
 )
+from apps.organization.models import Departement
 from apps.organization.serializers import (
     DepartementSummarySerializer,
     EmployeSummarySerializer,
@@ -72,12 +73,10 @@ class RetirerConsommableSerializer(serializers.Serializer):
     date_retrait = serializers.DateTimeField(required=False, allow_null=True)
 
 
-class InstallerEquipementSerializer(serializers.Serializer):
-    """Validation de l'installation SNMP d'un équipement.
+class _ParametresSnmpSerializer(serializers.Serializer):
+    """Équipement visé et réglages SNMP, communs au test et à l'installation.
 
-    L'installation attribue l'adresse IP statique de l'appareil et configure
-    sa supervision SNMP. La communauté est acceptée en écriture uniquement et
-    n'est jamais renvoyée au client.
+    La communauté SNMP est un secret : on l'accepte, on ne la renvoie jamais.
     """
 
     investissement_id = serializers.PrimaryKeyRelatedField(
@@ -85,7 +84,6 @@ class InstallerEquipementSerializer(serializers.Serializer):
         queryset=Investissement.objects.all(),
     )
     adresse_ip = serializers.IPAddressField(required=False, allow_null=True)
-    snmp_actif = serializers.BooleanField(default=True)
     snmp_port = serializers.IntegerField(
         min_value=1, max_value=65535, required=False
     )
@@ -98,6 +96,12 @@ class InstallerEquipementSerializer(serializers.Serializer):
     snmp_oid_compteur = serializers.CharField(
         required=False, allow_blank=True, max_length=128
     )
+
+
+class InstallerEquipementSerializer(_ParametresSnmpSerializer):
+    """Installation réseau d'un équipement : adresse IP fixe et supervision SNMP."""
+
+    snmp_actif = serializers.BooleanField(default=True)
 
     def validate(self, attrs: dict) -> dict:
         investissement = attrs["investissement"]
@@ -131,26 +135,8 @@ class InstallerEquipementSerializer(serializers.Serializer):
         return attrs
 
 
-class TesterConnexionSNMPSerializer(serializers.Serializer):
+class TesterConnexionSNMPSerializer(_ParametresSnmpSerializer):
     """Validation d'un test de connectivité SNMP avant ou après installation."""
-
-    investissement_id = serializers.PrimaryKeyRelatedField(
-        source="investissement",
-        queryset=Investissement.objects.all(),
-    )
-    adresse_ip = serializers.IPAddressField(required=False, allow_null=True)
-    snmp_port = serializers.IntegerField(
-        min_value=1, max_value=65535, required=False
-    )
-    snmp_version = serializers.ChoiceField(
-        choices=("v1", "v2c", "v3"), required=False
-    )
-    snmp_community = serializers.CharField(
-        required=False, allow_blank=True, write_only=True, max_length=255
-    )
-    snmp_oid_compteur = serializers.CharField(
-        required=False, allow_blank=True, max_length=128
-    )
 
 
 class ResultatTestSNMPSerializer(serializers.Serializer):
@@ -374,6 +360,13 @@ class RetourConsommableCreateSerializer(serializers.Serializer):
         queryset=Consommable.objects.all(),
         required=False,
         allow_null=True,
+    )
+    departement_id = serializers.PrimaryKeyRelatedField(
+        source="departement",
+        queryset=Departement.objects.all(),
+        required=False,
+        allow_null=True,
+        help_text="Département qui rend un consommable non traçable (service IT).",
     )
     quantite_retournee = serializers.IntegerField(min_value=1)
     motif_retour = serializers.CharField(max_length=500)

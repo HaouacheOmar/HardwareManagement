@@ -221,7 +221,8 @@ Scripts fournis :
   viennent de `.env`/des variables `MSSQL_*` (ou des paramètres `-Server`,
   `-Database`, `-Username`). Le mot de passe est transmis via `SQLCMDPASSWORD`,
   jamais en argument. Options : `-TrustServerCertificate`, `-Compress`.
-- `backup-media.ps1` : archive zip horodatée de `backend\media` (bons PDF/HTML),
+- `backup-media.ps1` : archive zip horodatée de `backend\media` (anciens bons PDF/HTML ;
+  les nouveaux bons sont créés à la demande et ne sont plus stockés),
   purge au-delà de `-RetentionDays`.
 - `register-scheduled-tasks.ps1` : crée/mises à jour les tâches planifiées
   Windows :

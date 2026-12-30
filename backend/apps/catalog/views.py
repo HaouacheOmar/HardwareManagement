@@ -1,5 +1,4 @@
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.http import Http404
 from django.utils.dateparse import parse_date
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
@@ -16,6 +15,7 @@ from apps.catalog.serializers import (
     ConsommableChangeStatutSerializer,
     ConsommableCreateUpdateSerializer,
     ConsommableDetailSerializer,
+    HistoriqueStatutSerializer,
     InvestissementChangeStatutSerializer,
     InvestissementCreateUpdateSerializer,
     InvestissementDetailSerializer,
@@ -24,8 +24,10 @@ from apps.catalog.serializers import (
     TypeInvestissementDetailSerializer,
     TypeInvestissementSerializer,
 )
+from apps.core.api import get_or_404, parse_bool_param, parse_int_param
 from apps.core.date_filters import parse_date_range
 from apps.core.pagination import PaginatedResponseMixin
+from apps.organization.permissions import IsAdminIT, IsITDepartment
 from apps.organization.rbac import user_has_permission
 
 
@@ -41,39 +43,6 @@ class IsCatalogWriteAllowed(BasePermission):
         return user_has_permission(user, "gerer_catalogue", require_it=True)
 
 
-
-
-def _parse_bool_param(value: str | None) -> bool | None:
-    """Convertit un paramètre de requête booléen ('true'/'false') en booléen Python."""
-    if value is None or value == "":
-        return None
-    normalized = value.strip().lower()
-    if normalized in ("true", "1", "yes", "oui"):
-        return True
-    if normalized in ("false", "0", "no", "non"):
-        return False
-    raise DRFValidationError({"detail": f"Valeur booléenne invalide : '{value}'."})
-
-
-def _parse_int_param(value: str | None, param_name: str) -> int | None:
-    """Convertit un paramètre de requête entier en int Python."""
-    if value is None or value == "":
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError) as exc:
-        raise DRFValidationError(
-            {param_name: f"Le paramètre '{param_name}' doit être un entier valide."}
-        ) from exc
-
-
-def _get_or_404(instance, message: str):
-    """Lève Http404 si l'objet retourné par un selector est None."""
-    if instance is None:
-        raise Http404(message)
-    return instance
-
-
 def _call_service(func, *args, **kwargs):
     """Exécute un service métier et convertit les ValidationError Django en erreurs DRF 400."""
     try:
@@ -87,9 +56,8 @@ def _is_service_it_user(user) -> bool:
     """Indique si l'utilisateur appartient au service IT ou possède les droits d'administration."""
     return bool(
         getattr(user, "is_superuser", False)
-        or getattr(getattr(user, "departement", None), "est_service_it", False)
+        or user.est_du_service_it
     )
-
 
 
 class TypeInvestissementListCreateAPIView(PaginatedResponseMixin, APIView):
@@ -112,7 +80,7 @@ class TypeInvestissementListCreateAPIView(PaginatedResponseMixin, APIView):
         types_inv = selectors.list_types_investissement(
             categorie=request.query_params.get("categorie"),
             marque=request.query_params.get("marque"),
-            en_alerte=_parse_bool_param(request.query_params.get("en_alerte")),
+            en_alerte=parse_bool_param(request.query_params.get("en_alerte")),
             search=request.query_params.get("search"),
         )
         return self.paginated_response(types_inv, TypeInvestissementSerializer)
@@ -146,7 +114,7 @@ class TypeInvestissementDetailAPIView(APIView):
         tags=["Catalogue - Types d'investissement"],
     )
     def get(self, request, pk: int):
-        type_inv = _get_or_404(
+        type_inv = get_or_404(
             selectors.get_type_investissement_by_id(type_investissement_id=pk),
             "Type d'investissement introuvable.",
         )
@@ -172,7 +140,7 @@ class TypeInvestissementDetailAPIView(APIView):
         return self._update(request, pk, partial=True)
 
     def _update(self, request, pk: int, *, partial: bool):
-        type_inv = _get_or_404(
+        type_inv = get_or_404(
             selectors.get_type_investissement_by_id(
                 type_investissement_id=pk,
                 include_compatibilites=False,
@@ -207,7 +175,7 @@ class TypeInvestissementCompatibiliteAPIView(APIView):
         tags=["Catalogue - Compatibilités"],
     )
     def get(self, request, pk: int):
-        _get_or_404(
+        get_or_404(
             selectors.get_type_investissement_by_id(
                 type_investissement_id=pk,
                 include_compatibilites=False,
@@ -227,7 +195,7 @@ class TypeInvestissementCompatibiliteAPIView(APIView):
         tags=["Catalogue - Compatibilités"],
     )
     def put(self, request, pk: int):
-        type_inv = _get_or_404(
+        type_inv = get_or_404(
             selectors.get_type_investissement_by_id(
                 type_investissement_id=pk,
                 include_compatibilites=False,
@@ -246,8 +214,6 @@ class TypeInvestissementCompatibiliteAPIView(APIView):
         return Response(output.data, status=status.HTTP_200_OK)
 
 
-
-
 class InvestissementListCreateAPIView(PaginatedResponseMixin, APIView):
     """Liste scopée par département et création d'équipements physiques."""
 
@@ -260,6 +226,12 @@ class InvestissementListCreateAPIView(PaginatedResponseMixin, APIView):
             OpenApiParameter(name="type_investissement_id", type=int, required=False),
             OpenApiParameter(name="departement_id", type=int, required=False),
             OpenApiParameter(name="search", type=str, required=False),
+            OpenApiParameter(
+                name="reseau",
+                type=str,
+                enum=["installe", "snmp", "a_installer"],
+                required=False,
+            ),
             OpenApiParameter(name="date_debut", type=str, required=False),
             OpenApiParameter(name="date_fin", type=str, required=False),
         ],
@@ -271,15 +243,16 @@ class InvestissementListCreateAPIView(PaginatedResponseMixin, APIView):
         investissements = selectors.list_investissements_for_user(
             user=request.user,
             statut=request.query_params.get("statut"),
-            type_investissement_id=_parse_int_param(
+            type_investissement_id=parse_int_param(
                 request.query_params.get("type_investissement_id"),
                 "type_investissement_id",
             ),
-            departement_id=_parse_int_param(
+            departement_id=parse_int_param(
                 request.query_params.get("departement_id"),
                 "departement_id",
             ),
             search=request.query_params.get("search"),
+            reseau=request.query_params.get("reseau"),
             date_debut=date_debut,
             date_fin=date_fin,
         )
@@ -328,7 +301,7 @@ class InvestissementNextCodeAPIView(APIView):
         tags=["Catalogue - Investissements"],
     )
     def get(self, request):
-        type_id = _parse_int_param(
+        type_id = parse_int_param(
             request.query_params.get("type_investissement_id"),
             "type_investissement_id",
         )
@@ -340,7 +313,7 @@ class InvestissementNextCodeAPIView(APIView):
                     )
                 }
             )
-        type_inv = _get_or_404(
+        type_inv = get_or_404(
             selectors.get_type_investissement_by_id(
                 type_investissement_id=type_id,
                 include_compatibilites=False,
@@ -361,7 +334,7 @@ class InvestissementNextCodeAPIView(APIView):
                     }
                 )
 
-        raw_quantite = _parse_int_param(
+        raw_quantite = parse_int_param(
             request.query_params.get("quantite"), "quantite"
         )
         quantite = 1 if raw_quantite is None else raw_quantite
@@ -392,7 +365,7 @@ class InvestissementDetailAPIView(APIView):
         tags=["Catalogue - Investissements"],
     )
     def get(self, request, pk: int):
-        investissement = _get_or_404(
+        investissement = get_or_404(
             selectors.get_investissement_by_id(investissement_id=pk),
             "Investissement introuvable.",
         )
@@ -425,7 +398,7 @@ class InvestissementDetailAPIView(APIView):
         return self._update(request, pk, partial=True)
 
     def _update(self, request, pk: int, *, partial: bool):
-        investissement = _get_or_404(
+        investissement = get_or_404(
             selectors.get_investissement_by_id(investissement_id=pk),
             "Investissement introuvable.",
         )
@@ -437,6 +410,7 @@ class InvestissementDetailAPIView(APIView):
         updated = _call_service(
             services.update_investissement,
             investissement=investissement,
+            peut_baisser_compteur=IsAdminIT().has_permission(request, self),
             **serializer.validated_data,
         )
         refreshed = selectors.get_investissement_by_id(investissement_id=updated.pk)
@@ -456,7 +430,7 @@ class InvestissementChangeStatutAPIView(APIView):
         tags=["Catalogue - Investissements"],
     )
     def post(self, request, pk: int):
-        investissement = _get_or_404(
+        investissement = get_or_404(
             selectors.get_investissement_by_id(investissement_id=pk),
             "Investissement introuvable.",
         )
@@ -467,12 +441,27 @@ class InvestissementChangeStatutAPIView(APIView):
             services.change_investissement_statut,
             investissement=investissement,
             new_statut=serializer.validated_data["statut"],
+            acteur=request.user,
+            observation=serializer.validated_data.get("observation", ""),
         )
         refreshed = selectors.get_investissement_by_id(investissement_id=updated.pk)
         output = InvestissementDetailSerializer(refreshed or updated)
         return Response(output.data, status=status.HTTP_200_OK)
 
 
+class InvestissementHistoriqueAPIView(PaginatedResponseMixin, APIView):
+    """Changements de statut d'un équipement, réservés au service IT."""
+
+    permission_classes = (IsAuthenticated, IsITDepartment)
+
+    @extend_schema(
+        summary="Historique des statuts d'un investissement physique",
+        responses={200: HistoriqueStatutSerializer(many=True)},
+        tags=["Catalogue - Investissements"],
+    )
+    def get(self, request, pk: int):
+        historique = selectors.get_historique_statuts(investissement_id=pk)
+        return self.paginated_response(historique, HistoriqueStatutSerializer)
 
 
 class TypeConsommableListCreateAPIView(PaginatedResponseMixin, APIView):
@@ -496,10 +485,10 @@ class TypeConsommableListCreateAPIView(PaginatedResponseMixin, APIView):
     def get(self, request):
         types_cons = selectors.list_types_consommable(
             categorie=request.query_params.get("categorie"),
-            est_tracable_unitairement=_parse_bool_param(
+            est_tracable_unitairement=parse_bool_param(
                 request.query_params.get("est_tracable_unitairement")
             ),
-            en_alerte=_parse_bool_param(request.query_params.get("en_alerte")),
+            en_alerte=parse_bool_param(request.query_params.get("en_alerte")),
             search=request.query_params.get("search"),
         )
         return self.paginated_response(types_cons, TypeConsommableSerializer)
@@ -533,7 +522,7 @@ class TypeConsommableDetailAPIView(APIView):
         tags=["Catalogue - Types de consommable"],
     )
     def get(self, request, pk: int):
-        type_cons = _get_or_404(
+        type_cons = get_or_404(
             selectors.get_type_consommable_by_id(type_consommable_id=pk),
             "Type de consommable introuvable.",
         )
@@ -559,7 +548,7 @@ class TypeConsommableDetailAPIView(APIView):
         return self._update(request, pk, partial=True)
 
     def _update(self, request, pk: int, *, partial: bool):
-        type_cons = _get_or_404(
+        type_cons = get_or_404(
             selectors.get_type_consommable_by_id(type_consommable_id=pk),
             "Type de consommable introuvable.",
         )
@@ -575,7 +564,6 @@ class TypeConsommableDetailAPIView(APIView):
         )
         output = TypeConsommableSerializer(updated)
         return Response(output.data, status=status.HTTP_200_OK)
-
 
 
 class ConsommableListCreateAPIView(PaginatedResponseMixin, APIView):
@@ -597,7 +585,7 @@ class ConsommableListCreateAPIView(PaginatedResponseMixin, APIView):
         consommables = selectors.list_consommables(
             user=request.user,
             statut=request.query_params.get("statut"),
-            type_consommable_id=_parse_int_param(
+            type_consommable_id=parse_int_param(
                 request.query_params.get("type_consommable_id"),
                 "type_consommable_id",
             ),
@@ -634,8 +622,10 @@ class ConsommableDetailAPIView(APIView):
         tags=["Catalogue - Consommables"],
     )
     def get(self, request, pk: int):
-        consommable = _get_or_404(
-            selectors.get_consommable_by_id(consommable_id=pk),
+        consommable = get_or_404(
+            selectors.get_consommable_by_id(
+                consommable_id=pk, user=request.user
+            ),
             "Consommable introuvable.",
         )
         serializer = ConsommableDetailSerializer(consommable)
@@ -660,8 +650,10 @@ class ConsommableDetailAPIView(APIView):
         return self._update(request, pk, partial=True)
 
     def _update(self, request, pk: int, *, partial: bool):
-        consommable = _get_or_404(
-            selectors.get_consommable_by_id(consommable_id=pk),
+        consommable = get_or_404(
+            selectors.get_consommable_by_id(
+                consommable_id=pk, user=request.user
+            ),
             "Consommable introuvable.",
         )
         serializer = ConsommableCreateUpdateSerializer(
@@ -693,8 +685,10 @@ class ConsommableChangeStatutAPIView(APIView):
         tags=["Catalogue - Consommables"],
     )
     def post(self, request, pk: int):
-        consommable = _get_or_404(
-            selectors.get_consommable_by_id(consommable_id=pk),
+        consommable = get_or_404(
+            selectors.get_consommable_by_id(
+                consommable_id=pk, user=request.user
+            ),
             "Consommable introuvable.",
         )
         serializer = ConsommableChangeStatutSerializer(data=request.data)

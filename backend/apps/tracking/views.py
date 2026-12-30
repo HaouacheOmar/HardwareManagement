@@ -7,10 +7,12 @@ from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from apps.catalog.models import Investissement
 from apps.catalog.serializers import InvestissementDetailSerializer
+from apps.core.api import DATE_RANGE_PARAMETERS, get_or_404, parse_bool_param
 from apps.core.date_filters import parse_date_range
 from apps.core.pagination import PaginatedResponseMixin
 from apps.organization.permissions import (
@@ -41,27 +43,6 @@ from .serializers import (
     RetourDiagnosticSerializer,
     TesterConnexionSNMPSerializer,
 )
-
-DATE_RANGE_PARAMETERS = [
-    OpenApiParameter(
-        name="date_debut",
-        type=str,
-        required=False,
-        description="Borne inférieure inclusive (AAAA-MM-JJ).",
-    ),
-    OpenApiParameter(
-        name="date_fin",
-        type=str,
-        required=False,
-        description="Borne supérieure inclusive (AAAA-MM-JJ).",
-    ),
-]
-
-
-def _get_or_404(instance, message: str):
-    if instance is None:
-        raise Http404(message)
-    return instance
 
 
 class _ReadOrActiveEmployePermissionsMixin:
@@ -126,7 +107,7 @@ class InstallationConsommableDetailAPIView(APIView):
         tags=["Suivi - Installations"],
     )
     def get(self, request, pk: int):
-        installation = _get_or_404(
+        installation = get_or_404(
             selectors.get_installation_by_id(installation_id=pk, user=request.user),
             "Installation introuvable.",
         )
@@ -145,7 +126,7 @@ class RetirerConsommableAPIView(APIView):
         tags=["Suivi - Installations"],
     )
     def post(self, request, pk: int):
-        installation = _get_or_404(
+        installation = get_or_404(
             selectors.get_installation_by_id(installation_id=pk, user=request.user),
             "Installation introuvable.",
         )
@@ -164,7 +145,7 @@ class RetirerConsommableAPIView(APIView):
 class InstallerEquipementAPIView(APIView):
     """Installe un équipement en configurant son adresse IP et sa supervision SNMP."""
 
-    permission_classes = [IsAuthenticated, IsActiveEmploye]
+    permission_classes = [IsAuthenticated, CanManageStockOrSuivi]
 
     @extend_schema(
         summary="Installer un équipement et configurer sa supervision SNMP",
@@ -196,7 +177,9 @@ class InstallerEquipementAPIView(APIView):
 class TesterConnexionSNMPAPIView(APIView):
     """Teste la communication SNMP d'un équipement lors de son installation."""
 
-    permission_classes = [IsAuthenticated, IsActiveEmploye]
+    permission_classes = [IsAuthenticated, CanManageStockOrSuivi]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "snmp"
 
     @extend_schema(
         summary="Tester la connexion SNMP d'un équipement",
@@ -276,7 +259,7 @@ class ReleveCompteurDetailAPIView(APIView):
         tags=["Suivi - Relevés"],
     )
     def get(self, request, pk: int):
-        releve = _get_or_404(
+        releve = get_or_404(
             selectors.get_releve_by_id(releve_id=pk, user=request.user),
             "Relevé de compteur introuvable.",
         )
@@ -332,6 +315,8 @@ class LireCompteurSNMPAPIView(APIView):
     """Interroge une imprimante par SNMP et journalise la lecture."""
 
     permission_classes = [IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "snmp"
 
     @extend_schema(
         summary="Lire le compteur d'un équipement par SNMP",
@@ -356,7 +341,10 @@ class RetourConsommableListCreateAPIView(
 
     @extend_schema(
         summary="Lister les retours de consommables",
-        parameters=DATE_RANGE_PARAMETERS,
+        parameters=[
+            *DATE_RANGE_PARAMETERS,
+            OpenApiParameter(name="est_traite", type=bool, required=False),
+        ],
         responses={200: RetourConsommableDetailSerializer(many=True)},
         tags=["Suivi - Retours"],
     )
@@ -364,6 +352,7 @@ class RetourConsommableListCreateAPIView(
         date_debut, date_fin = parse_date_range(request.query_params)
         queryset = selectors.get_retours_for_user(
             user=request.user,
+            traite=parse_bool_param(request.query_params.get("est_traite")),
             date_debut=date_debut,
             date_fin=date_fin,
         )
@@ -398,7 +387,7 @@ class RetourConsommableDetailAPIView(APIView):
         tags=["Suivi - Retours"],
     )
     def get(self, request, pk: int):
-        retour = _get_or_404(
+        retour = get_or_404(
             selectors.get_retour_by_id(retour_id=pk, user=request.user),
             "Retour de consommable introuvable.",
         )
@@ -417,7 +406,7 @@ class DiagnostiquerRetourAPIView(APIView):
         tags=["Suivi - Retours"],
     )
     def post(self, request, pk: int):
-        retour = _get_or_404(
+        retour = get_or_404(
             selectors.get_retour_by_id(retour_id=pk, user=request.user),
             "Retour de consommable introuvable.",
         )
@@ -475,7 +464,7 @@ class NotificationAlerteMarquerLueAPIView(APIView):
         tags=["Suivi - Notifications"],
     )
     def post(self, request, pk: int):
-        notification = _get_or_404(
+        notification = get_or_404(
             NotificationAlerte.objects.select_related(
                 "investissement", "investissement__type_investissement"
             )
@@ -519,7 +508,7 @@ class CorrigerFicheSnmpAPIView(APIView):
         tags=["Suivi - Notifications"],
     )
     def post(self, request, pk: int):
-        investissement = _get_or_404(
+        investissement = get_or_404(
             Investissement.objects.filter(pk=pk).first(),
             "Équipement introuvable.",
         )
@@ -545,7 +534,7 @@ class ChangerAdresseIpSnmpAPIView(APIView):
         tags=["Suivi - Notifications"],
     )
     def post(self, request, pk: int):
-        investissement = _get_or_404(
+        investissement = get_or_404(
             Investissement.objects.filter(pk=pk).first(),
             "Équipement introuvable.",
         )

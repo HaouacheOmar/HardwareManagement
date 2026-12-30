@@ -73,18 +73,22 @@ class EmployeProfileSerializer(serializers.ModelSerializer):
         )
         read_only_fields = fields
 
+    def _roles_par_code(self) -> dict[str, RoleMetier]:
+        """Charge tous les rôles une seule fois, même pour une longue liste."""
+        if "roles_par_code" not in self.context:
+            self.context["roles_par_code"] = {
+                role.code: role for role in RoleMetier.objects.all()
+            }
+        return self.context["roles_par_code"]
+
     def get_role_libelle(self, obj: Employe) -> str:
-        libelle = (
-            RoleMetier.objects.filter(code=obj.role)
-            .values_list("libelle", flat=True)
-            .first()
-        )
-        if libelle:
-            return libelle
+        role = self._roles_par_code().get(obj.role)
+        if role is not None and role.libelle:
+            return role.libelle
         return dict(Role.choices).get(obj.role, obj.role)
 
     def get_permissions(self, obj: Employe) -> list[str]:
-        return list(user_permissions(obj))
+        return list(user_permissions(obj, roles=self._roles_par_code()))
 
 
 class LoginSerializer(serializers.Serializer):
@@ -150,20 +154,9 @@ class EmployeWriteSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class ChangePasswordSerializer(serializers.Serializer):
-    ancien_mot_de_passe = serializers.CharField(write_only=True, trim_whitespace=False)
-    nouveau_mot_de_passe = serializers.CharField(write_only=True, trim_whitespace=False)
-    confirmation = serializers.CharField(write_only=True, trim_whitespace=False)
-
-    def validate(self, attrs):
-        if attrs["nouveau_mot_de_passe"] != attrs["confirmation"]:
-            raise serializers.ValidationError(
-                {"confirmation": "La confirmation ne correspond pas au nouveau mot de passe."}
-            )
-        return attrs
-
-
 class ResetPasswordSerializer(serializers.Serializer):
+    """Nouveau mot de passe, saisi deux fois pour éviter les fautes de frappe."""
+
     nouveau_mot_de_passe = serializers.CharField(write_only=True, trim_whitespace=False)
     confirmation = serializers.CharField(write_only=True, trim_whitespace=False)
 
@@ -173,6 +166,20 @@ class ResetPasswordSerializer(serializers.Serializer):
                 {"confirmation": "La confirmation ne correspond pas au nouveau mot de passe."}
             )
         return attrs
+
+
+class ChangePasswordSerializer(ResetPasswordSerializer):
+    """Même saisie, avec en plus l'ancien mot de passe de l'employé connecté."""
+
+    ancien_mot_de_passe = serializers.CharField(write_only=True, trim_whitespace=False)
+
+
+class ProfilSerializer(serializers.ModelSerializer):
+    """Informations que l'employé peut modifier lui-même."""
+
+    class Meta:
+        model = Employe
+        fields = ("nom", "prenom", "telephone")
 
 
 class ToggleActiveSerializer(serializers.Serializer):

@@ -409,6 +409,17 @@ class SnmpAlertTestCase(TestCase):
         notification.refresh_from_db()
         self.assertTrue(notification.est_resolue)
 
+    def test_enregistrer_la_fiche_sans_changer_la_serie_garde_l_alerte(self):
+        from apps.catalog import services as catalog_services
+
+        _, notification = self._creer_alerte()
+        catalog_services.update_investissement(
+            investissement=self.investissement,
+            numero_serie=self.investissement.numero_serie,
+        )
+        notification.refresh_from_db()
+        self.assertFalse(notification.est_resolue)
+
 
 class CorrigerFicheDoublonTests(SnmpAlertTestCase):
     def test_serial_already_used_returns_business_error(self):

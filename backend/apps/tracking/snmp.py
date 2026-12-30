@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from django.conf import settings
+from django.db.models import QuerySet
 
 from apps.catalog.models import Investissement, TypeInvestissement
 
@@ -34,10 +37,10 @@ class ResultatLecture:
     """Résultat brut d'une interrogation SNMP, avant persistance."""
 
     statut: str
-    compteur: int | None
-    numero_serie_lu: str
     message: str
     duree_ms: int
+    compteur: int | None = None
+    numero_serie_lu: str = ""
     code_erreur: str = ""
     numero_serie_attendu: str = ""
 
@@ -72,8 +75,102 @@ def _normaliser_serie(valeur: str) -> str:
 def _message_erreur(err_indication) -> str:
     texte = str(err_indication).strip()
     if "timeout" in texte.lower():
-        return "Aucune réponse SNMP reçue avant le délai d'attente."
+        # Une mauvaise version ou communauté ne renvoie pas d'erreur : l'appareil se tait.
+        return (
+            "Aucune réponse SNMP reçue avant le délai d'attente. Vérifiez l'adresse IP et "
+            "la communauté, ou essayez une autre version SNMP (v1 ou v2c)."
+        )
     return texte or "Erreur SNMP inconnue."
+
+
+class _ErreurSnmp(Exception):
+    """L'équipement n'a pas répondu ; le message est destiné à l'utilisateur."""
+
+
+class _SessionSnmp:
+    """Dialogue SNMP avec un seul équipement.
+
+    Cette classe cache les détails de ``pysnmp`` : vous demandez des OID, elle
+    renvoie leurs valeurs. À utiliser avec ``async with``.
+    """
+
+    def __init__(self, *, adresse_ip, port, community, version, timeout, retries):
+        # Import local : sans pysnmp, seul le SNMP est en panne, pas le serveur.
+        from pysnmp.hlapi.v3arch import asyncio as hlapi
+
+        self._hlapi = hlapi
+        self._adresse = (adresse_ip, port)
+        self._delais = {"timeout": timeout, "retries": retries}
+        # mpModel 0 = SNMPv1, 1 = SNMPv2c.
+        self._authentification = hlapi.CommunityData(
+            community, mpModel=0 if version == "v1" else 1
+        )
+        self._debut = time.monotonic()
+
+    async def __aenter__(self) -> _SessionSnmp:
+        self._engine = self._hlapi.SnmpEngine()
+        self._transport = await self._hlapi.UdpTransportTarget.create(
+            self._adresse, **self._delais
+        )
+        return self
+
+    async def __aexit__(self, *_exc) -> None:
+        self._engine.close_dispatcher()
+
+    def duree_ms(self) -> int:
+        return int((time.monotonic() - self._debut) * 1000)
+
+    async def lire(self, *oids: str) -> list[tuple[str, object]] | None:
+        """Lit des OID et renvoie des couples (oid, valeur).
+
+        Renvoie ``None`` si l'équipement refuse la demande et lève
+        ``_ErreurSnmp`` s'il ne répond pas. Les OID absents sont ignorés.
+        """
+        hlapi = self._hlapi
+        indication, statut, _index, valeurs = await hlapi.get_cmd(
+            self._engine,
+            self._authentification,
+            self._transport,
+            hlapi.ContextData(),
+            *[hlapi.ObjectType(hlapi.ObjectIdentity(oid)) for oid in oids],
+        )
+        if indication:
+            raise _ErreurSnmp(_message_erreur(indication))
+        if statut:
+            return None
+        absents = (hlapi.NoSuchInstance, hlapi.NoSuchObject, hlapi.EndOfMibView)
+        return [
+            (str(oid), valeur)
+            for oid, valeur in valeurs
+            if not isinstance(valeur, absents)
+        ]
+
+
+async def _lire_compteur_et_serie(
+    session: _SessionSnmp, oid_compteur: str, oid_serie: str
+) -> list[tuple[str, object]]:
+    """Lit le compteur et le numéro de série d'une imprimante."""
+    valeurs = await session.lire(oid_compteur, oid_serie)
+    if valeurs is not None:
+        return valeurs
+
+    # En SNMPv1, une seule valeur absente fait échouer toute la demande.
+    # On relit donc le compteur puis la série, chacun de son côté.
+    for oid in (oid_compteur, f"{oid_compteur}.1"):
+        valeurs = await session.lire(oid)
+        if valeurs is not None:
+            break
+    else:
+        return []
+
+    for oid in (f"{oid_serie}.1", oid_serie, f"{oid_serie}.0"):
+        try:
+            serie = await session.lire(oid)
+        except _ErreurSnmp:
+            continue  # La série est facultative : le compteur suffit.
+        if serie is not None:
+            return valeurs + serie
+    return valeurs
 
 
 async def _interroger_async(
@@ -88,148 +185,65 @@ async def _interroger_async(
     retries: int,
     numero_serie_attendu: str | None,
 ) -> ResultatLecture:
-    from pysnmp.hlapi.v3arch.asyncio import (
-        CommunityData,
-        ContextData,
-        EndOfMibView,
-        NoSuchInstance,
-        NoSuchObject,
-        ObjectIdentity,
-        ObjectType,
-        SnmpEngine,
-        UdpTransportTarget,
-        get_cmd,
-    )
+    """Lit le compteur d'une imprimante et vérifie que c'est bien la bonne."""
+    async with _SessionSnmp(
+        adresse_ip=adresse_ip,
+        port=port,
+        community=community,
+        version=version,
+        timeout=timeout,
+        retries=retries,
+    ) as session:
 
-    # mpModel 0 = SNMPv1, 1 = SNMPv2c.
-    mp_model = 0 if version == "v1" else 1
-    debut = time.monotonic()
-    engine = SnmpEngine()
-    transport = await UdpTransportTarget.create(
-        (adresse_ip, port), timeout=timeout, retries=retries
-    )
-    authentification = CommunityData(community, mpModel=mp_model)
-
-    async def requete(oids: tuple[str, ...]):
-        return await get_cmd(
-            engine,
-            authentification,
-            transport,
-            ContextData(),
-            *[ObjectType(ObjectIdentity(oid)) for oid in oids],
-        )
-
-    def duree_ms() -> int:
-        return int((time.monotonic() - debut) * 1000)
-
-    def echec(message: str) -> ResultatLecture:
-        return ResultatLecture(
-            statut=LectureSNMP.Statut.ECHEC,
-            compteur=None,
-            numero_serie_lu="",
-            message=message,
-            duree_ms=duree_ms(),
-        )
-
-    err_indication, err_status, err_index, var_binds = await requete(
-        (oid_compteur, oid_serie)
-    )
-
-    if err_indication:
-        return echec(_message_erreur(err_indication))
-
-    if err_status:
-        # En SNMPv1, une seule variable absente fait échouer toute la requête
-        # (noSuchName). On relit alors le compteur et la série séparément.
-        counter_binds = ()
-        for candidat in (oid_compteur, f"{oid_compteur}.1"):
-            (
-                err_indication,
-                err_status,
-                err_index,
-                counter_binds,
-            ) = await requete((candidat,))
-            if err_indication:
-                return echec(_message_erreur(err_indication))
-            if not err_status:
-                break
-        else:
-            return echec(
-                "L'imprimante n'expose pas le compteur attendu "
-                f"({oid_compteur})."
+        def echec(message: str, **details) -> ResultatLecture:
+            return ResultatLecture(
+                statut=LectureSNMP.Statut.ECHEC,
+                message=message,
+                duree_ms=session.duree_ms(),
+                **details,
             )
 
-        serie_binds = ()
-        for candidat in (f"{oid_serie}.1", oid_serie, f"{oid_serie}.0"):
-            (
-                err_indication,
-                err_status,
-                err_index,
-                serie_binds,
-            ) = await requete((candidat,))
-            if not err_indication and not err_status:
-                break
-            serie_binds = ()
+        try:
+            valeurs = await _lire_compteur_et_serie(session, oid_compteur, oid_serie)
+        except _ErreurSnmp as exc:
+            return echec(str(exc))
 
-        var_binds = tuple(counter_binds) + tuple(serie_binds)
+        compteur: int | None = None
+        numero_serie_lu = ""
+        for oid, valeur in valeurs:
+            if oid.startswith(oid_compteur):
+                try:
+                    compteur = int(valeur)
+                except (TypeError, ValueError):
+                    return echec("La valeur du compteur SNMP n'est pas un entier.")
+            elif oid.startswith(oid_serie):
+                numero_serie_lu = _valeur_texte(valeur)
 
-    compteur: int | None = None
-    numero_serie_lu = ""
-    for var_bind in var_binds:
-        oid = str(var_bind[0])
-        valeur = var_bind[1]
-        if isinstance(valeur, (NoSuchInstance, NoSuchObject, EndOfMibView)):
-            continue
-        if oid.startswith(oid_compteur):
-            try:
-                compteur = int(valeur)
-            except (TypeError, ValueError):
-                return ResultatLecture(
-                    statut=LectureSNMP.Statut.ECHEC,
-                    compteur=None,
-                    numero_serie_lu="",
-                    message="La valeur du compteur SNMP n'est pas un entier.",
-                    duree_ms=duree_ms(),
-                )
-        elif oid.startswith(oid_serie):
-            numero_serie_lu = _valeur_texte(valeur)
+        if compteur is None:
+            return echec(
+                f"L'imprimante n'expose pas le compteur attendu ({oid_compteur}).",
+                numero_serie_lu=numero_serie_lu,
+            )
 
-    if compteur is None:
-        return ResultatLecture(
-            statut=LectureSNMP.Statut.ECHEC,
-            compteur=None,
-            numero_serie_lu=numero_serie_lu,
-            message=(
-                "L'imprimante n'expose pas le compteur attendu "
-                f"({oid_compteur})."
-            ),
-            duree_ms=duree_ms(),
-        )
-
-    attendu = _normaliser_serie(numero_serie_attendu or "")
-    lu = _normaliser_serie(numero_serie_lu)
-    if attendu and lu and attendu != lu:
-        return ResultatLecture(
-            statut=LectureSNMP.Statut.ECHEC,
-            compteur=None,
-            numero_serie_lu=numero_serie_lu,
-            message=(
+        attendu = _normaliser_serie(numero_serie_attendu or "")
+        lu = _normaliser_serie(numero_serie_lu)
+        if attendu and lu and attendu != lu:
+            return echec(
                 "IP incohérente : numéro de série incohérent — l'imprimante "
                 f"interrogée déclare la série « {numero_serie_lu} », alors "
-                f"que la fiche attend « {numero_serie_attendu} »."
-            ),
-            duree_ms=duree_ms(),
-            code_erreur=CODE_ERREUR_SERIE_INCOHERENTE,
-            numero_serie_attendu=numero_serie_attendu or "",
-        )
+                f"que la fiche attend « {numero_serie_attendu} ».",
+                numero_serie_lu=numero_serie_lu,
+                code_erreur=CODE_ERREUR_SERIE_INCOHERENTE,
+                numero_serie_attendu=numero_serie_attendu or "",
+            )
 
-    return ResultatLecture(
-        statut=LectureSNMP.Statut.SUCCES,
-        compteur=compteur,
-        numero_serie_lu=numero_serie_lu,
-        message="",
-        duree_ms=duree_ms(),
-    )
+        return ResultatLecture(
+            statut=LectureSNMP.Statut.SUCCES,
+            message="",
+            duree_ms=session.duree_ms(),
+            compteur=compteur,
+            numero_serie_lu=numero_serie_lu,
+        )
 
 
 async def _tester_mib2_async(
@@ -241,88 +255,49 @@ async def _tester_mib2_async(
     timeout: float,
     retries: int,
 ) -> ResultatTestSNMP:
-    """Vérifie la communication SNMP via les OID standards MIB-II (sysDescr/sysName)."""
-    from pysnmp.hlapi.v3arch.asyncio import (
-        CommunityData,
-        ContextData,
-        EndOfMibView,
-        NoSuchInstance,
-        NoSuchObject,
-        ObjectIdentity,
-        ObjectType,
-        SnmpEngine,
-        UdpTransportTarget,
-        get_cmd,
-    )
+    """Vérifie qu'un équipement répond, via son nom et sa description."""
+    async with _SessionSnmp(
+        adresse_ip=adresse_ip,
+        port=port,
+        community=community,
+        version=version,
+        timeout=timeout,
+        retries=retries,
+    ) as session:
 
-    mp_model = 0 if version == "v1" else 1
-    debut = time.monotonic()
-    engine = SnmpEngine()
-    transport = await UdpTransportTarget.create(
-        (adresse_ip, port), timeout=timeout, retries=retries
-    )
-    authentification = CommunityData(community, mpModel=mp_model)
+        def echec(message: str) -> ResultatTestSNMP:
+            return ResultatTestSNMP(
+                statut=LectureSNMP.Statut.ECHEC,
+                message=message,
+                duree_ms=session.duree_ms(),
+            )
 
-    def duree_ms() -> int:
-        return int((time.monotonic() - debut) * 1000)
-
-    def echec(message: str) -> ResultatTestSNMP:
-        return ResultatTestSNMP(
-            statut=LectureSNMP.Statut.ECHEC,
-            message=message,
-            duree_ms=duree_ms(),
-        )
-
-    err_indication, err_status, _, var_binds = await get_cmd(
-        engine,
-        authentification,
-        transport,
-        ContextData(),
-        ObjectType(ObjectIdentity(OID_SYS_DESCR)),
-        ObjectType(ObjectIdentity(OID_SYS_NAME)),
-    )
-    if err_indication:
-        return echec(_message_erreur(err_indication))
-
-    if err_status:
-        err_indication, err_status, _, var_binds = await get_cmd(
-            engine,
-            authentification,
-            transport,
-            ContextData(),
-            ObjectType(ObjectIdentity(OID_SYS_DESCR)),
-        )
-        if err_indication:
-            return echec(_message_erreur(err_indication))
-        if err_status:
+        try:
+            valeurs = await session.lire(OID_SYS_DESCR, OID_SYS_NAME)
+            if valeurs is None:
+                valeurs = await session.lire(OID_SYS_DESCR)
+        except _ErreurSnmp as exc:
+            return echec(str(exc))
+        if valeurs is None:
             return echec(
                 "L'équipement ne répond pas aux requêtes SNMP standard (MIB-II)."
             )
 
-    sys_descr = ""
-    sys_name = ""
-    for var_bind in var_binds:
-        oid = str(var_bind[0])
-        valeur = var_bind[1]
-        if isinstance(valeur, (NoSuchInstance, NoSuchObject, EndOfMibView)):
-            continue
-        if oid.startswith(OID_SYS_DESCR):
-            sys_descr = _valeur_texte(valeur)
-        elif oid.startswith(OID_SYS_NAME):
-            sys_name = _valeur_texte(valeur)
+        textes = {oid: _valeur_texte(valeur) for oid, valeur in valeurs}
+        sys_descr = textes.get(OID_SYS_DESCR, "")
+        sys_name = textes.get(OID_SYS_NAME, "")
+        if not sys_descr and not sys_name:
+            return echec(
+                "L'équipement n'a renvoyé aucune information SNMP exploitable."
+            )
 
-    if not sys_descr and not sys_name:
-        return echec(
-            "L'équipement n'a renvoyé aucune information SNMP exploitable."
+        return ResultatTestSNMP(
+            statut=LectureSNMP.Statut.SUCCES,
+            message="Connexion SNMP établie : l'équipement répond sur le réseau.",
+            duree_ms=session.duree_ms(),
+            sys_descr=sys_descr,
+            sys_name=sys_name,
         )
-
-    return ResultatTestSNMP(
-        statut=LectureSNMP.Statut.SUCCES,
-        message="Connexion SNMP établie : l'équipement répond sur le réseau.",
-        duree_ms=duree_ms(),
-        sys_descr=sys_descr,
-        sys_name=sys_name,
-    )
 
 
 def _enregistrer_notification_incoherence(
@@ -391,25 +366,6 @@ def _enregistrer(
     return lecture
 
 
-def _echec(
-    *,
-    investissement: Investissement,
-    message: str,
-    source: str,
-) -> LectureSNMP:
-    return _enregistrer(
-        investissement=investissement,
-        resultat=ResultatLecture(
-            statut=LectureSNMP.Statut.ECHEC,
-            compteur=None,
-            numero_serie_lu="",
-            message=message,
-            duree_ms=0,
-        ),
-        source=source,
-    )
-
-
 def _executer_snmp(coro, fallback_cls):
     """Exécute une coroutine SNMP et capture les erreurs système ou de dépendance."""
     try:
@@ -438,34 +394,27 @@ def _parametres_snmp_defaut():
     return timeout, retries, default_community
 
 
-def lire_compteur(
-    *,
-    investissement: Investissement,
-    source: str = LectureSNMP.Source.MANUEL,
-) -> LectureSNMP:
-    """Interroge une imprimante et enregistre la lecture (succès ou échec)."""
-    if not investissement.snmp_actif:
-        return _echec(
-            investissement=investissement,
-            message="La supervision SNMP n'est pas activée pour cet équipement.",
-            source=source,
+def _interroger(investissement: Investissement) -> ResultatLecture:
+    """Interroge une imprimante sans toucher à la base de données.
+
+    Cette fonction peut donc tourner dans plusieurs threads à la fois.
+    """
+
+    def echec(message: str) -> ResultatLecture:
+        return ResultatLecture(
+            statut=LectureSNMP.Statut.ECHEC, message=message, duree_ms=0
         )
+
+    if not investissement.snmp_actif:
+        return echec("La supervision SNMP n'est pas activée pour cet équipement.")
 
     if not investissement.adresse_ip:
-        return _echec(
-            investissement=investissement,
-            message="Aucune adresse IP n'est renseignée pour cet équipement.",
-            source=source,
-        )
+        return echec("Aucune adresse IP n'est renseignée pour cet équipement.")
 
     if investissement.snmp_version not in ("v1", "v2c"):
-        return _echec(
-            investissement=investissement,
-            message=(
-                "Seules les versions SNMP v1 et v2c sont prises en charge "
-                "pour le moment."
-            ),
-            source=source,
+        return echec(
+            "Seules les versions SNMP v1 et v2c sont prises en charge "
+            "pour le moment."
         )
 
     timeout, retries, default_community = _parametres_snmp_defaut()
@@ -474,7 +423,7 @@ def lire_compteur(
         investissement.snmp_oid_compteur or OID_COMPTEUR_STANDARD
     )
 
-    resultat = _executer_snmp(
+    return _executer_snmp(
         _interroger_async(
             adresse_ip=str(investissement.adresse_ip),
             port=investissement.snmp_port or 161,
@@ -486,18 +435,19 @@ def lire_compteur(
             retries=retries,
             numero_serie_attendu=investissement.numero_serie,
         ),
-        lambda *, statut, message, duree_ms: ResultatLecture(
-            statut=statut,
-            compteur=None,
-            numero_serie_lu="",
-            message=message,
-            duree_ms=duree_ms,
-        ),
+        ResultatLecture,
     )
 
+
+def lire_compteur(
+    *,
+    investissement: Investissement,
+    source: str = LectureSNMP.Source.MANUEL,
+) -> LectureSNMP:
+    """Interroge une imprimante et enregistre la lecture (succès ou échec)."""
     return _enregistrer(
         investissement=investissement,
-        resultat=resultat,
+        resultat=_interroger(investissement),
         source=source,
     )
 
@@ -564,13 +514,7 @@ def tester_connexion(
                 retries=retries,
                 numero_serie_attendu=investissement.numero_serie,
             ),
-            lambda *, statut, message, duree_ms: ResultatLecture(
-                statut=statut,
-                compteur=None,
-                numero_serie_lu="",
-                message=message,
-                duree_ms=duree_ms,
-            ),
+            ResultatLecture,
         )
         return ResultatTestSNMP(
             statut=resultat.statut,
@@ -599,19 +543,32 @@ def tester_connexion(
     )
 
 
-def lire_tous_les_compteurs(
-    *, source: str = LectureSNMP.Source.PLANIFIE
-) -> list[LectureSNMP]:
-    """Interroge tous les équipements supervisables (traitement séquentiel)."""
-    equipements = (
-        Investissement.objects.filter(snmp_actif=True)
-        .exclude(adresse_ip__isnull=True)
-        .order_by("code_inventaire")
-    )
-    return [
-        lire_compteur(investissement=equipement, source=source)
-        for equipement in equipements
-    ]
+def equipements_supervises() -> QuerySet[Investissement]:
+    """Équipements que l'on peut lire : SNMP activé et adresse IP renseignée."""
+    return Investissement.objects.filter(
+        snmp_actif=True, adresse_ip__isnull=False
+    ).order_by("code_inventaire")
+
+
+def lire_compteurs(
+    equipements: Iterable[Investissement],
+) -> Iterator[LectureSNMP]:
+    """Lit plusieurs équipements à la fois et enregistre chaque lecture.
+
+    Les threads ne font qu'attendre les réponses du réseau. Tous les
+    enregistrements se font ici, l'un après l'autre et dans l'ordre reçu.
+    """
+    equipements = list(equipements)
+    with ThreadPoolExecutor(
+        max_workers=settings.SNMP_LECTURES_SIMULTANEES
+    ) as executor:
+        resultats = executor.map(_interroger, equipements)
+        for equipement, resultat in zip(equipements, resultats, strict=True):
+            yield _enregistrer(
+                investissement=equipement,
+                resultat=resultat,
+                source=LectureSNMP.Source.PLANIFIE,
+            )
 
 
 def derniere_lecture_reussie(

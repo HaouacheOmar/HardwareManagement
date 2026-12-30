@@ -100,18 +100,17 @@ OPERATION_NAMES: dict[tuple[str, str], str] = {
     ("POST", "retour-diagnostiquer"): "DIAGNOSTIQUE_RETOUR",
 }
 
+# Un champ dont le nom contient l'un de ces mots est toujours masqué
+# (`nouveau_mot_de_passe`, `password2`...).
+SENSITIVE_KEY_PARTS = ("mot_de_passe", "password")
+
 SENSITIVE_KEYS = {
     "access",
     "access_token",
     "authorization",
     "community",
+    "confirmation",
     "csrfmiddlewaretoken",
-    "mot_de_passe",
-    "new_password",
-    "old_password",
-    "password",
-    "password1",
-    "password2",
     "refresh",
     "refresh_token",
     "secret",
@@ -122,9 +121,14 @@ SENSITIVE_KEYS = {
 MAX_BODY_LENGTH = 4000
 
 
+def _is_sensitive(key: str) -> bool:
+    name = key.lower()
+    return name in SENSITIVE_KEYS or any(part in name for part in SENSITIVE_KEY_PARTS)
+
+
 def _sanitize(value: Any, key: str = "") -> Any:
     """Masque récursivement les valeurs sensibles avant écriture sur disque."""
-    if key and key.lower() in SENSITIVE_KEYS:
+    if _is_sensitive(key):
         return "***"
     if isinstance(value, dict):
         return {item_key: _sanitize(item_value, str(item_key)) for item_key, item_value in value.items()}
@@ -158,7 +162,9 @@ def _request_body(request: Any) -> Any:
         try:
             return json.loads(text)
         except (TypeError, ValueError):
-            return text
+            # Un texte brut ne peut pas être masqué champ par champ : il pourrait
+            # contenir un mot de passe, on ne l'écrit donc jamais.
+            return f"(corps non JSON de {len(raw)} octets, non journalisé)"
 
     try:
         return getattr(request, "data", None)
@@ -184,7 +190,7 @@ def _operation_name(request: Any, method: str) -> str:
     return normalized or "OPERATION_INCONNUE"
 
 
-def _error_code(response_data: Any, exc: Exception, status_code: int) -> str:
+def _error_code(response_data: Any, exc: Exception) -> str:
     if isinstance(response_data, dict):
         code = response_data.get("code")
         if isinstance(code, str) and code.strip():
@@ -268,7 +274,7 @@ def log_failed_operation(
             user_label = f"{getattr(user, 'pk', '?')} · {getattr(user, 'email', '(sans email)')}"
 
         headers = {
-            key: ("***" if key.lower() in {"authorization", "cookie"} else value)
+            key: value
             for key, value in getattr(request, "headers", {}).items()
             if key.lower() in {"content-type", "referer", "user-agent", "x-forwarded-for"}
         }
@@ -278,7 +284,7 @@ def log_failed_operation(
             f"Date          : {now.isoformat()}",
             f"Opération     : {operation}",
             f"Statut HTTP   : {status_code}",
-            f"Code interne  : {_error_code(response_data, exc, status_code)}",
+            f"Code interne  : {_error_code(response_data, exc)}",
             f"Méthode       : {method}",
             f"URL           : {getattr(request, 'path', '?')}",
             f"Utilisateur   : {user_label}",

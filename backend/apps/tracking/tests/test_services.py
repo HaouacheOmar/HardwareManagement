@@ -1,9 +1,10 @@
 """Tests métier du suivi d'exploitation et de l'audit des retours."""
 
+import threading
 from datetime import date
 from unittest.mock import AsyncMock, patch
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from apps.catalog.models import (
     Compatibilite,
@@ -26,7 +27,7 @@ from apps.tracking.models import (
     LectureSNMP,
     RetourConsommable,
 )
-from apps.tracking.tasks import generer_rapport_mensuel_compteurs
+from apps.tracking.tasks import lire_compteurs_snmp
 
 
 class TrackingServiceTestCase(TestCase):
@@ -142,6 +143,22 @@ class TrackingServiceTestCase(TestCase):
         )
         investissement.refresh_from_db()
         return investissement
+
+    def _doter_papier(self) -> None:
+        """Donne 10 ramettes au département RH."""
+        inventory_services.enregistrer_approvisionnement(
+            operateur_it=self.gestionnaire,
+            type_consommable=self.type_papier,
+            type_mouvement=Approvisionnement.TypeMouvement.STOCKAGE_INITIAL,
+            quantite_ajoutee=10,
+        )
+        inventory_services.creer_dotation(
+            operateur_it=self.gestionnaire,
+            dept_source=self.it,
+            dept_destinataire=self.rh,
+            employe_transmetteur="Karim Bensalem",
+            lignes=[{"type_consommable": self.type_papier, "quantite_dotee": 10}],
+        )
 
     def _creer_toner_dote(
         self, prefix: str, *, dept: Departement | None = None
@@ -476,12 +493,7 @@ class TrackingServiceTestCase(TestCase):
         self.assertEqual(ctx.exception.code, "departement_incompatible")
 
     def test_declarer_retour_non_tracable(self):
-        inventory_services.enregistrer_approvisionnement(
-            operateur_it=self.gestionnaire,
-            type_consommable=self.type_papier,
-            type_mouvement=Approvisionnement.TypeMouvement.STOCKAGE_INITIAL,
-            quantite_ajoutee=10,
-        )
+        self._doter_papier()
 
         retour = services.declarer_retour_consommable(
             declarant=self.employe_rh,
@@ -694,6 +706,7 @@ class TrackingServiceTestCase(TestCase):
         self.assertEqual(self.type_papier.quantite_stock_actuelle, 10)
 
     def test_diagnostic_non_tracable_exige_un_verdict(self):
+        self._doter_papier()
         retour = services.declarer_retour_consommable(
             declarant=self.employe_rh,
             type_consommable=self.type_papier,
@@ -799,39 +812,14 @@ class TrackingServiceTestCase(TestCase):
             [retour_fin],
         )
         self.assertEqual(
-            list(selectors.list_retours_en_attente(user=self.gestionnaire)),
+            list(selectors.get_retours_for_user(user=self.gestionnaire, traite=False)),
             list(RetourConsommable.objects.filter(verdict_diagnostic__isnull=True)),
         )
-        self.assertEqual(
-            selectors.list_retours_en_attente(user=self.employe_rh).count(), 0
+        self.assertFalse(
+            selectors.get_retours_for_user(user=self.gestionnaire, traite=True)
+            .filter(verdict_diagnostic__isnull=True)
+            .exists()
         )
-
-    def test_rapport_mensuel_par_departement(self):
-        inv_rh = self._creer_investissement_affecte("RAP-RH-INV", dept=self.rh)
-        inv_fin = self._creer_investissement_affecte("RAP-FIN-INV", dept=self.fin)
-        services.enregistrer_releve_compteur(
-            operateur_it=self.gestionnaire,
-            investissement=inv_rh,
-            date_debut_periode=date(2026, 1, 1),
-            date_fin_periode=date(2026, 1, 31),
-            compteur_debut=0,
-            compteur_fin=1000,
-        )
-        services.enregistrer_releve_compteur(
-            operateur_it=self.gestionnaire,
-            investissement=inv_fin,
-            date_debut_periode=date(2026, 1, 1),
-            date_fin_periode=date(2026, 1, 31),
-            compteur_debut=0,
-            compteur_fin=500,
-        )
-
-        rapport = generer_rapport_mensuel_compteurs(annee=2026, mois=1)
-
-        par_departement = {entree["departement"]: entree for entree in rapport}
-        self.assertEqual(par_departement["Ressources Humaines"]["consommation_compteurs"], 1000)
-        self.assertEqual(par_departement["Finance"]["consommation_compteurs"], 500)
-        self.assertEqual(par_departement["Finance"]["nb_releves"], 1)
 
     # ------------------------------------------------------------------
     # Lectures SNMP
@@ -1001,24 +989,44 @@ class TrackingServiceTestCase(TestCase):
         self.assertIsNotNone(derniere)
         self.assertEqual(derniere.pk, reussie.pk)
 
-    def test_lire_tous_les_compteurs_ignore_les_equipements_non_supervises(self):
-        supervise = self._equipement_snmp("SNMP-PARCOURS")
+    @override_settings(SNMP_LECTURES_SIMULTANEES=3)
+    def test_lecture_planifiee_interroge_plusieurs_equipements_a_la_fois(self):
+        equipements = []
+        for i in range(3):
+            equipement = self._equipement_snmp(f"SNMP-LOT-{i}")
+            equipement.adresse_ip = f"10.10.1.{i}"
+            equipement.save(update_fields=["adresse_ip"])
+            equipements.append(equipement)
         self._creer_investissement_affecte("SNMP-IGNORE")
+        # Chaque lecture attend les deux autres : le test échoue si elles se
+        # font l'une après l'autre.
+        rendez_vous = threading.Barrier(3, timeout=5)
 
-        with patch(
-            "apps.tracking.snmp.lire_compteur",
-            side_effect=lambda **kwargs: LectureSNMP(
-                investissement=kwargs["investissement"],
+        def interroger(equipement):
+            rendez_vous.wait()
+            if equipement.pk == equipements[1].pk:
+                return snmp.ResultatLecture(
+                    statut=LectureSNMP.Statut.ECHEC, message="Muet", duree_ms=1
+                )
+            return snmp.ResultatLecture(
                 statut=LectureSNMP.Statut.SUCCES,
-                compteur=1,
-            ),
-        ) as lecture_mock:
-            lectures = snmp.lire_tous_les_compteurs()
+                message="",
+                duree_ms=1,
+                compteur=equipement.pk,
+            )
 
-        self.assertEqual(len(lectures), 1)
+        with patch("apps.tracking.snmp._interroger", side_effect=interroger):
+            bilan = lire_compteurs_snmp()
+
+        self.assertEqual(bilan, {"total": 3, "succes": 2, "echecs": 1})
+        # Chaque résultat est bien rangé sur son propre équipement.
         self.assertEqual(
-            lecture_mock.call_args.kwargs["investissement"].pk,
-            supervise.pk,
+            dict(LectureSNMP.objects.values_list("investissement_id", "compteur")),
+            {
+                equipements[0].pk: equipements[0].pk,
+                equipements[1].pk: None,
+                equipements[2].pk: equipements[2].pk,
+            },
         )
 
     def test_tester_connexion_snmp_imprimante_sans_sauvegarder(self):

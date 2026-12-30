@@ -1,17 +1,18 @@
 """Tests d'intégration REST des mouvements de stock."""
 
-import tempfile
 from datetime import date, datetime
-from pathlib import Path
 from unittest.mock import patch
 
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.catalog.models import Consommable, Investissement, TypeConsommable, TypeInvestissement
 from apps.inventory import services
+from apps.inventory.bons import Bon
 from apps.inventory.models import Affectation, Approvisionnement, Dotation
 from apps.organization.models import Departement, Employe, Role
 
@@ -354,17 +355,14 @@ class InventoryAPITestCase(TestCase):
         )
         affectation_id = created.data["id"]
 
-        with tempfile.TemporaryDirectory() as directory:
-            pdf_path = Path(directory) / "bon-affectation.pdf"
-            pdf_path.write_bytes(b"%PDF-1.4 bon affectation")
-            with patch(
-                "apps.inventory.views.generer_bon_affectation_pdf",
-                return_value=str(pdf_path),
-            ) as generate:
-                response = self.client.get(
-                    reverse("inventory:affectation-bon-pdf", args=[affectation_id])
-                )
-                content = b"".join(response.streaming_content)
+        with patch(
+            "apps.inventory.views.generer_bon_affectation",
+            return_value=Bon(contenu=b"%PDF-1.4 bon affectation", extension="pdf"),
+        ) as generate:
+            response = self.client.get(
+                reverse("inventory:affectation-bon-pdf", args=[affectation_id])
+            )
+            content = b"".join(response.streaming_content)
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Content-Type"], "application/pdf")
@@ -480,17 +478,14 @@ class InventoryAPITestCase(TestCase):
         )
         dotation_id = created.data["id"]
 
-        with tempfile.TemporaryDirectory() as directory:
-            pdf_path = Path(directory) / "bon-dotation.pdf"
-            pdf_path.write_bytes(b"%PDF-1.4 bon dotation")
-            with patch(
-                "apps.inventory.views.generer_bon_dotation_pdf",
-                return_value=str(pdf_path),
-            ) as generate:
-                response = self.client.get(
-                    reverse("inventory:dotation-bon-pdf", args=[dotation_id])
-                )
-                content = b"".join(response.streaming_content)
+        with patch(
+            "apps.inventory.views.generer_bon_dotation",
+            return_value=Bon(contenu=b"%PDF-1.4 bon dotation", extension="pdf"),
+        ) as generate:
+            response = self.client.get(
+                reverse("inventory:dotation-bon-pdf", args=[dotation_id])
+            )
+            content = b"".join(response.streaming_content)
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Content-Type"], "application/pdf")
@@ -672,3 +667,54 @@ class InventoryAPITestCase(TestCase):
 
         self.assertEqual(response.status_code, 201)
         self.assertNotIn("transporteur", response.data)
+
+    # ------------------------------------------------------------------
+    # Taille maximale d'une demande
+    # ------------------------------------------------------------------
+
+    def _poster_trop_d_elements(self, url_name: str, payload: dict):
+        """Envoie la demande et vérifie qu'aucun objet n'a été cherché en base."""
+        self._authenticate()
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.post(reverse(url_name), payload, format="json")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("200 éléments au maximum", str(response.data))
+        self.assertLess(len(queries), 10)
+
+    def test_affectation_trop_grande_refusee(self):
+        self._poster_trop_d_elements(
+            "inventory:affectation-list-create",
+            {
+                "dept_source_id": self.it.pk,
+                "dept_destinataire_id": self.rh.pk,
+                "employe_transmetteur": "Karim",
+                "investissement_ids": list(range(1, 202)),
+            },
+        )
+
+    def test_dotation_limitee_sur_l_ensemble_des_lignes(self):
+        ligne = {
+            "type_consommable_id": 1,
+            "quantite_dotee": 101,
+            "consommable_ids": list(range(1, 102)),
+        }
+        self._poster_trop_d_elements(
+            "inventory:dotation-list-create",
+            {
+                "dept_source_id": self.it.pk,
+                "dept_destinataire_id": self.rh.pk,
+                "employe_transmetteur": "Karim",
+                "lignes": [ligne, ligne],
+            },
+        )
+
+    def test_approvisionnement_trop_grand_refuse(self):
+        self._poster_trop_d_elements(
+            "inventory:approvisionnement-list-create",
+            {
+                "type_investissement_id": self.type_inv.pk,
+                "type_mouvement": "STOCKAGE_INITIAL",
+                "quantite_ajoutee": 201,
+                "equipements": [{"code_inventaire": f"X{i}"} for i in range(201)],
+            },
+        )

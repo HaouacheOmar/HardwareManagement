@@ -12,6 +12,7 @@ from rest_framework.test import APIClient
 from apps.catalog.models import Consommable, Investissement, TypeConsommable, TypeInvestissement
 from apps.core.exceptions import BusinessLogicError, StockInsuffisantError
 from apps.inventory import selectors, services
+from apps.inventory.bons import generer_bon_affectation, generer_bon_dotation
 from apps.inventory.models import (
     Approvisionnement,
     AttributionConsommable,
@@ -19,7 +20,6 @@ from apps.inventory.models import (
     LigneAffectation,
     LigneDotation,
 )
-from apps.inventory.tasks import generer_bon_affectation_pdf, generer_bon_dotation_pdf
 from apps.organization.models import Departement, Employe, Role
 
 
@@ -229,32 +229,32 @@ class InventoryOptimisationTestCase(TestCase):
             )
         )
 
-    def test_tache_pdf_affectation_requetes_constantes(self):
+    def test_bon_pdf_affectation_requetes_constantes(self):
         affectation, _ = self._creer_affectation(prefix="OPT-PDF-AFF", quantite=3)
 
         with (
             patch(
-                "apps.inventory.tasks._render_document",
+                "apps.inventory.bons._creer_bon",
                 return_value="bon.pdf",
             ),
             CaptureQueriesContext(connection) as queries,
         ):
-            resultat = generer_bon_affectation_pdf(affectation.pk)
+            resultat = generer_bon_affectation(affectation.pk)
 
         self.assertEqual(resultat, "bon.pdf")
         self.assertEqual(len(queries), 2)
 
-    def test_tache_pdf_dotation_requetes_constantes(self):
+    def test_bon_pdf_dotation_requetes_constantes(self):
         dotation, _ = self._creer_dotation(prefix="OPT-PDF-DOT", quantite=3)
 
         with (
             patch(
-                "apps.inventory.tasks._render_document",
+                "apps.inventory.bons._creer_bon",
                 return_value="bon.pdf",
             ),
             CaptureQueriesContext(connection) as queries,
         ):
-            resultat = generer_bon_dotation_pdf(dotation.pk)
+            resultat = generer_bon_dotation(dotation.pk)
 
         self.assertEqual(resultat, "bon.pdf")
         self.assertEqual(len(queries), 3)
@@ -280,7 +280,7 @@ class InventoryOptimisationTestCase(TestCase):
         identifiants = [inv.pk for inv in reversed(investissements)]
 
         with CaptureQueriesContext(connection) as queries:
-            verrouilles = services.AffectationService._lock_by_ids(
+            verrouilles = services._lock_by_ids(
                 Investissement,
                 identifiants,
             )
@@ -441,7 +441,7 @@ class InventoryOptimisationTestCase(TestCase):
     # ------------------------------------------------------------------
 
     def test_invalidation_cache_apres_commit_approvisionnement(self):
-        with patch.object(services.MouvementCacheService, "invalider") as invalider:
+        with patch.object(services, "_invalider_caches") as invalider:
             with self.captureOnCommitCallbacks(execute=True):
                 services.enregistrer_approvisionnement(
                     operateur_it=self.gestionnaire,
@@ -455,7 +455,7 @@ class InventoryOptimisationTestCase(TestCase):
         self._approvisionner_investissements(1, prefix="OPT-CACHE-AFF")
         investissement = Investissement.objects.get(code_inventaire="OPT-CACHE-AFF-0")
 
-        with patch.object(services.MouvementCacheService, "invalider") as invalider:
+        with patch.object(services, "_invalider_caches") as invalider:
             with self.captureOnCommitCallbacks(execute=True):
                 services.creer_affectation(
                     operateur_it=self.gestionnaire,
@@ -464,13 +464,11 @@ class InventoryOptimisationTestCase(TestCase):
                     employe_transmetteur="Karim Bensalem",
                     investissements=[investissement],
                 )
-            invalider.assert_called_once_with(
-                departement_ids=(self.it.pk, self.rh.pk)
-            )
+            invalider.assert_called_once_with()
 
     def test_invalidation_cache_non_executee_sur_rollback(self):
         with (
-            patch.object(services.MouvementCacheService, "invalider") as invalider,
+            patch.object(services, "_invalider_caches") as invalider,
             self.captureOnCommitCallbacks(execute=True),
             self.assertRaises(BusinessLogicError),
         ):

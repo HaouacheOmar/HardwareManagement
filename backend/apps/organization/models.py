@@ -18,11 +18,11 @@ class Role(models.TextChoices):
 
 
 class RoleMetier(TimeStampedModel):
-    """Rôle fonctionnel persisté (rôles système protégés ou rôles personnalisés).
+    """Rôle attribué aux employés, avec ses privilèges.
 
-    ``code`` est la valeur stockée dans ``Employe.role``. Les rôles système
-    (``ADMIN_IT``, ``OPERATEUR_IT``, ``EMPLOYE``) ne peuvent être ni modifiés
-    ni supprimés depuis l'API.
+    ``code`` est la valeur enregistrée dans ``Employe.role``. Un rôle système ne
+    se supprime pas ; parmi eux, seuls les privilèges d'``OPERATEUR_IT`` sont
+    modifiables (par un ADMIN_IT).
     """
 
     code = models.CharField("code", max_length=50, unique=True)
@@ -110,6 +110,12 @@ class Employe(AbstractBaseUser, PermissionsMixin):
     def is_active(self) -> bool:
         """Alias Django / simplejwt du champ métier `est_actif`."""
         return self.est_actif
+
+    @property
+    def est_du_service_it(self) -> bool:
+        """Vrai si l'employé est rattaché au service informatique."""
+        departement = getattr(self, "departement", None)
+        return bool(departement and departement.est_service_it)
 
     @property
     def nom_complet(self) -> str:

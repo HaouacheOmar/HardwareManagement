@@ -7,20 +7,15 @@ from django.db.models import F, Prefetch, Q, QuerySet
 from apps.catalog.models import (
     Compatibilite,
     Consommable,
+    HistoriqueStatutInvestissement,
     Investissement,
     TypeConsommable,
     TypeInvestissement,
 )
+from apps.core.cache import CacheKeys
 from apps.core.date_filters import filter_by_date_range
 
-CACHE_KEY_TYPES_INV_LIST = "catalog:types_inv:list"
-CACHE_KEY_TYPES_CONS_LIST = "catalog:types_cons:list"
-CACHE_KEY_DEPT_ASSETS = "catalog:dept:{departement_id}:assets"
-
 TTL_CATALOG_LIST = 15 * 60  # 15 minutes
-TTL_DEPT_ASSETS = 10 * 60  # 10 minutes
-
-
 
 
 def list_types_investissement(
@@ -37,7 +32,7 @@ def list_types_investissement(
     )
 
     if not has_filters:
-        cached = cache.get(CACHE_KEY_TYPES_INV_LIST)
+        cached = cache.get(CacheKeys.TYPES_INVESTISSEMENT_LIST)
         if cached is not None:
             return cached
 
@@ -60,7 +55,7 @@ def list_types_investissement(
 
     if not has_filters:
         results = list(qs)
-        cache.set(CACHE_KEY_TYPES_INV_LIST, results, timeout=TTL_CATALOG_LIST)
+        cache.set(CacheKeys.TYPES_INVESTISSEMENT_LIST, results, timeout=TTL_CATALOG_LIST)
         return results
 
     return qs
@@ -104,25 +99,6 @@ def list_compatibilites_for_type_investissement(
     )
 
 
-def list_consommables_compatibles(
-    *, type_investissement_id: int
-) -> QuerySet[TypeConsommable]:
-    """Retourne les types de consommables compatibles avec un type d'investissement."""
-    return TypeConsommable.objects.filter(
-        compatibilites__type_investissement_id=type_investissement_id
-    ).order_by("designation")
-
-
-def is_consommable_compatible(
-    *, type_investissement_id: int, type_consommable_id: int
-) -> bool:
-    """Vérifie si un type de consommable est compatible avec un type d'investissement."""
-    return Compatibilite.objects.filter(
-        type_investissement_id=type_investissement_id,
-        type_consommable_id=type_consommable_id,
-    ).exists()
-
-
 def list_types_consommable(
     *,
     categorie: str | None = None,
@@ -137,7 +113,7 @@ def list_types_consommable(
     )
 
     if not has_filters:
-        cached = cache.get(CACHE_KEY_TYPES_CONS_LIST)
+        cached = cache.get(CacheKeys.TYPES_CONSOMMABLE_LIST)
         if cached is not None:
             return cached
 
@@ -158,7 +134,7 @@ def list_types_consommable(
 
     if not has_filters:
         results = list(qs)
-        cache.set(CACHE_KEY_TYPES_CONS_LIST, results, timeout=TTL_CATALOG_LIST)
+        cache.set(CacheKeys.TYPES_CONSOMMABLE_LIST, results, timeout=TTL_CATALOG_LIST)
         return results
 
     return qs
@@ -169,7 +145,6 @@ def get_type_consommable_by_id(
 ) -> TypeConsommable | None:
     """Retourne un type de consommable par son identifiant."""
     return TypeConsommable.objects.filter(pk=type_consommable_id).first()
-
 
 
 def _base_investissement_queryset() -> QuerySet[Investissement]:
@@ -187,16 +162,19 @@ def list_investissements_for_user(
     type_investissement_id: int | None = None,
     departement_id: int | None = None,
     search: str | None = None,
+    reseau: str | None = None,
     date_debut: date | None = None,
     date_fin: date | None = None,
 ) -> QuerySet[Investissement]:
-    """Liste les investissements visibles par l'utilisateur (scopé par département hors IT)."""
+    """Liste les équipements que l'utilisateur a le droit de voir.
+
+    Le service IT voit tout le parc ; un autre département ne voit que ses
+    équipements. ``reseau`` filtre sur l'installation réseau : ``installe``,
+    ``snmp`` (supervision active) ou ``a_installer``.
+    """
     qs = _base_investissement_queryset().order_by("-created_at", "code_inventaire")
 
-    est_service_it = bool(
-        getattr(getattr(user, "departement", None), "est_service_it", False)
-    )
-    if not est_service_it:
+    if not user.est_du_service_it:
         qs = qs.filter(departement_actuel_id=user.departement_id)
     elif departement_id is not None:
         qs = qs.filter(departement_actuel_id=departement_id)
@@ -209,9 +187,21 @@ def list_investissements_for_user(
         qs = qs.filter(
             Q(code_inventaire__icontains=search)
             | Q(numero_serie__icontains=search)
+            | Q(adresse_ip__icontains=search)
             | Q(type_investissement__designation__icontains=search)
+            | Q(type_investissement__marque__icontains=search)
             | Q(type_investissement__reference__icontains=search)
+            | Q(departement_actuel__nom_departement__icontains=search)
         )
+
+    # Un équipement est « installé » dès qu'il a une adresse IP ou SNMP actif.
+    installe = Q(adresse_ip__isnull=False) | Q(snmp_actif=True)
+    if reseau == "installe":
+        qs = qs.filter(installe)
+    elif reseau == "snmp":
+        qs = qs.filter(snmp_actif=True)
+    elif reseau == "a_installer":
+        qs = qs.exclude(installe)
 
     return filter_by_date_range(
         qs,
@@ -222,32 +212,6 @@ def list_investissements_for_user(
     )
 
 
-def list_investissements_by_departement(
-    *,
-    departement_id: int,
-    statut: str | None = None,
-) -> QuerySet[Investissement] | list[Investissement]:
-    """Retourne le parc d'équipements détenu par un département donné (caché si sans filtre)."""
-    if statut is None:
-        cache_key = CACHE_KEY_DEPT_ASSETS.format(departement_id=departement_id)
-        cached = cache.get(cache_key)
-        if cached is not None:
-            return cached
-
-    qs = (
-        _base_investissement_queryset()
-        .filter(departement_actuel_id=departement_id)
-        .order_by("code_inventaire")
-    )
-
-    if statut is not None:
-        return qs.filter(statut=statut)
-
-    results = list(qs)
-    cache.set(cache_key, results, timeout=TTL_DEPT_ASSETS)
-    return results
-
-
 def get_investissement_by_id(
     *, investissement_id: int
 ) -> Investissement | None:
@@ -255,32 +219,29 @@ def get_investissement_by_id(
     return _base_investissement_queryset().filter(pk=investissement_id).first()
 
 
-def get_investissement_by_numero_serie(
-    *, numero_serie: str
-) -> Investissement | None:
-    """Recherche instantanée d'un investissement par son numéro de série."""
-    return (
-        _base_investissement_queryset()
-        .filter(numero_serie=numero_serie)
-        .first()
-    )
-
-
-def get_investissement_by_code_inventaire(
-    *, code_inventaire: str
-) -> Investissement | None:
-    """Recherche instantanée d'un investissement par son code inventaire."""
-    return (
-        _base_investissement_queryset()
-        .filter(code_inventaire=code_inventaire)
-        .first()
-    )
-
+def get_historique_statuts(
+    *, investissement_id: int
+) -> QuerySet[HistoriqueStatutInvestissement]:
+    """Changements de statut d'un équipement, du plus récent au plus ancien."""
+    return HistoriqueStatutInvestissement.objects.filter(
+        investissement_id=investissement_id
+    ).select_related("employe")
 
 
 def _base_consommable_queryset() -> QuerySet[Consommable]:
     """QuerySet de base avec jointure sur le type de consommable."""
     return Consommable.objects.select_related("type_consommable")
+
+
+def _consommables_visibles(user) -> QuerySet[Consommable]:
+    """Le service IT voit toutes les pièces, un département seulement les siennes."""
+    qs = _base_consommable_queryset()
+    if user is None or user.est_du_service_it:
+        return qs
+    return qs.filter(
+        attributions__est_active=True,
+        attributions__dotation__dept_destinataire_id=user.departement_id,
+    )
 
 
 def list_consommables(
@@ -292,44 +253,30 @@ def list_consommables(
 ) -> QuerySet[Consommable]:
     """Liste les consommables traçables unitairement avec filtres optionnels.
 
-    Le service IT voit toutes les pièces ; un autre département ne voit que les
-    pièces qui lui ont été dotées (via l'attribution de dotation).
+    ``statut`` accepte plusieurs valeurs séparées par des virgules. ``search``
+    trouve aussi une pièce sans code-barres par son numéro (« 12 » ou « #12 »).
     """
-    qs = _base_consommable_queryset().order_by("-created_at", "id")
-
-    if user is not None and not getattr(
-        getattr(user, "departement", None), "est_service_it", False
-    ):
-        departement_id = getattr(user, "departement_id", None)
-        if departement_id is None:
-            return qs.none()
-        qs = qs.filter(
-            attribution__dotation__dept_destinataire_id=departement_id
-        )
+    qs = _consommables_visibles(user).order_by("-created_at", "id")
 
     if statut:
-        qs = qs.filter(statut=statut)
+        qs = qs.filter(statut__in=statut.split(","))
     if type_consommable_id is not None:
         qs = qs.filter(type_consommable_id=type_consommable_id)
     if search:
-        qs = qs.filter(
+        criteres = (
             Q(code_barre_lot__icontains=search)
             | Q(type_consommable__designation__icontains=search)
             | Q(type_consommable__reference__icontains=search)
         )
+        numero = search.strip().removeprefix("#")
+        # 9 chiffres au plus : au-delà, la base refuserait un nombre trop grand.
+        if numero.isdecimal() and len(numero) <= 9:
+            criteres |= Q(pk=int(numero))
+        qs = qs.filter(criteres)
 
     return qs
 
 
-def get_consommable_by_id(*, consommable_id: int) -> Consommable | None:
-    """Retourne un consommable physique par son identifiant."""
-    return _base_consommable_queryset().filter(pk=consommable_id).first()
-
-
-def get_consommable_by_code_barre(*, code_barre_lot: str) -> Consommable | None:
-    """Recherche instantanée d'un consommable par son code-barres / lot."""
-    return (
-        _base_consommable_queryset()
-        .filter(code_barre_lot=code_barre_lot)
-        .first()
-    )
+def get_consommable_by_id(*, consommable_id: int, user=None) -> Consommable | None:
+    """Retourne une pièce, ou ``None`` si ``user`` n'a pas le droit de la voir."""
+    return _consommables_visibles(user).filter(pk=consommable_id).first()

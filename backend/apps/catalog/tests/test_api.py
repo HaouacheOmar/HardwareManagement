@@ -391,3 +391,74 @@ class TypeConsommableAndConsommableAPITests(CatalogAPITestBase):
         self.assertEqual(statut_resp.status_code, status.HTTP_200_OK)
         self.cons.refresh_from_db()
         self.assertEqual(self.cons.statut, Consommable.Statut.DOTE)
+
+
+class InvestissementFiltreReseauTests(CatalogAPITestBase):
+    """Le filtre ``reseau`` évite au client de charger tout le parc."""
+
+    def setUp(self):
+        super().setUp()
+        type_inv = TypeInvestissement.objects.create(
+            designation="Imprimante",
+            categorie=TypeInvestissement.Categorie.IMPRIMANTE,
+            marque="HP",
+            reference="FILTRE-RESEAU",
+        )
+        for code, ip, snmp_actif in (
+            ("SANS-IP", None, False),
+            ("AVEC-IP", "10.0.0.1", False),
+            ("AVEC-SNMP", "10.0.0.2", True),
+        ):
+            Investissement.objects.create(
+                type_investissement=type_inv,
+                departement_actuel=self.dept_fin,
+                code_inventaire=code,
+                date_acquisition=date(2026, 1, 1),
+                statut=Investissement.Statut.AFFECTE,
+                adresse_ip=ip,
+                snmp_actif=snmp_actif,
+            )
+        self.client.force_authenticate(self.admin_it)
+
+    def _codes(self, **params):
+        response = self.client.get(reverse("catalog:investissement-list-create"), params)
+        self.assertEqual(response.status_code, 200)
+        return {item["code_inventaire"] for item in response.data["results"]}
+
+    def test_filtre_reseau(self):
+        self.assertEqual(self._codes(reseau="installe"), {"AVEC-IP", "AVEC-SNMP"})
+        self.assertEqual(self._codes(reseau="snmp"), {"AVEC-SNMP"})
+        self.assertEqual(self._codes(reseau="a_installer"), {"SANS-IP"})
+
+    def test_recherche_par_adresse_ip(self):
+        self.assertEqual(self._codes(search="10.0.0.2"), {"AVEC-SNMP"})
+
+
+class ConsommableRechercheTests(CatalogAPITestBase):
+    """Recherches utilisées par les listes de choix du client."""
+
+    def test_plusieurs_statuts_et_recherche_par_numero(self):
+        type_cons = TypeConsommable.objects.create(
+            designation="Toner",
+            categorie=TypeConsommable.Categorie.TONER,
+            reference="RECHERCHE",
+            unite_mesure=TypeConsommable.UniteMesure.UNITE,
+            est_tracable_unitairement=True,
+        )
+        pieces = {
+            statut: Consommable.objects.create(type_consommable=type_cons, statut=statut)
+            for statut in ("EN_STOCK", "DOTE", "INSTALLE")
+        }
+        self.client.force_authenticate(self.admin_it)
+
+        def ids(**params):
+            response = self.client.get(
+                reverse("catalog:consommable-list-create"), params
+            )
+            return {item["id"] for item in response.data["results"]}
+
+        self.assertEqual(
+            ids(statut="DOTE,INSTALLE"), {pieces["DOTE"].pk, pieces["INSTALLE"].pk}
+        )
+        self.assertEqual(ids(search=f"#{pieces['DOTE'].pk}"), {pieces["DOTE"].pk})
+        self.assertEqual(ids(search="9" * 30), set())

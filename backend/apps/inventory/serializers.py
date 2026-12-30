@@ -16,6 +16,12 @@ from apps.catalog.serializers import (
     TypeConsommableSummarySerializer,
     TypeInvestissementSummarySerializer,
 )
+from apps.core.limites import (
+    LISTE_LIMITEE,
+    MAX_ELEMENTS,
+    MESSAGE_MAX_ELEMENTS,
+    IdListField,
+)
 from apps.organization.models import Departement
 from apps.organization.serializers import (
     DepartementSummarySerializer,
@@ -106,10 +112,10 @@ class ApprovisionnementCreateSerializer(serializers.Serializer):
         max_length=500, required=False, allow_blank=True, allow_null=True
     )
     equipements = EquipementApprovisionnementSerializer(
-        many=True, required=False, default=list
+        many=True, required=False, default=list, **LISTE_LIMITEE
     )
     consommables = UniteConsommableSerializer(
-        many=True, required=False, default=list
+        many=True, required=False, default=list, **LISTE_LIMITEE
     )
 
     def validate(self, attrs: dict) -> dict:
@@ -220,8 +226,8 @@ class AffectationDetailSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class AffectationCreateSerializer(serializers.Serializer):
-    """Validation d'un bon d'affectation d'investissements."""
+class _BonCreateSerializer(serializers.Serializer):
+    """En-tête commun aux bons d'affectation et de dotation."""
 
     dept_source_id = serializers.PrimaryKeyRelatedField(
         source="dept_source",
@@ -235,19 +241,6 @@ class AffectationCreateSerializer(serializers.Serializer):
     observation = serializers.CharField(
         max_length=500, required=False, allow_blank=True, allow_null=True
     )
-    investissement_ids = serializers.PrimaryKeyRelatedField(
-        source="investissements",
-        queryset=Investissement.objects.all(),
-        many=True,
-        allow_empty=False,
-    )
-
-    def validate_investissement_ids(self, value: list[Investissement]) -> list[Investissement]:
-        if len({investissement.pk for investissement in value}) != len(value):
-            raise serializers.ValidationError(
-                "La liste des investissements contient des doublons."
-            )
-        return value
 
     def validate(self, attrs: dict) -> dict:
         if attrs["dept_source"].pk == attrs["dept_destinataire"].pk:
@@ -260,6 +253,23 @@ class AffectationCreateSerializer(serializers.Serializer):
                 }
             )
         return attrs
+
+
+class AffectationCreateSerializer(_BonCreateSerializer):
+    """Validation d'un bon d'affectation d'investissements."""
+
+    investissement_ids = IdListField(
+        source="investissements",
+        queryset=Investissement.objects.all(),
+        allow_empty=False,
+    )
+
+    def validate_investissement_ids(self, value: list[Investissement]) -> list[Investissement]:
+        if len({investissement.pk for investissement in value}) != len(value):
+            raise serializers.ValidationError(
+                "La liste des investissements contient des doublons."
+            )
+        return value
 
 
 # ---------------------------------------------------------------------------
@@ -320,10 +330,9 @@ class LigneDotationCreateSerializer(serializers.Serializer):
         queryset=TypeConsommable.objects.all(),
     )
     quantite_dotee = serializers.IntegerField(min_value=1)
-    consommable_ids = serializers.PrimaryKeyRelatedField(
+    consommable_ids = IdListField(
         source="consommables",
         queryset=Consommable.objects.all(),
-        many=True,
         required=False,
         default=list,
     )
@@ -369,22 +378,26 @@ class LigneDotationCreateSerializer(serializers.Serializer):
         return attrs
 
 
-class DotationCreateSerializer(serializers.Serializer):
+class DotationCreateSerializer(_BonCreateSerializer):
     """Validation d'un bon de dotation de consommables."""
 
-    dept_source_id = serializers.PrimaryKeyRelatedField(
-        source="dept_source",
-        queryset=Departement.objects.all(),
+    lignes = LigneDotationCreateSerializer(
+        many=True, allow_empty=False, **LISTE_LIMITEE
     )
-    dept_destinataire_id = serializers.PrimaryKeyRelatedField(
-        source="dept_destinataire",
-        queryset=Departement.objects.all(),
-    )
-    employe_transmetteur = serializers.CharField(max_length=255)
-    observation = serializers.CharField(
-        max_length=500, required=False, allow_blank=True, allow_null=True
-    )
-    lignes = LigneDotationCreateSerializer(many=True, allow_empty=False)
+
+    def to_internal_value(self, data):
+        # La limite vaut pour tout le bon, pas pour chaque ligne séparément.
+        lignes = data.get("lignes") if isinstance(data, dict) else None
+        if isinstance(lignes, list):
+            unites = sum(
+                len(ligne["consommable_ids"])
+                for ligne in lignes
+                if isinstance(ligne, dict)
+                and isinstance(ligne.get("consommable_ids"), list)
+            )
+            if unites > MAX_ELEMENTS:
+                raise serializers.ValidationError({"lignes": [MESSAGE_MAX_ELEMENTS]})
+        return super().to_internal_value(data)
 
     def validate_lignes(self, value: list[dict]) -> list[dict]:
         type_ids = [ligne["type_consommable"].pk for ligne in value]
@@ -394,15 +407,3 @@ class DotationCreateSerializer(serializers.Serializer):
                 "par dotation."
             )
         return value
-
-    def validate(self, attrs: dict) -> dict:
-        if attrs["dept_source"].pk == attrs["dept_destinataire"].pk:
-            raise serializers.ValidationError(
-                {
-                    "dept_destinataire_id": (
-                        "Le département destinataire doit être différent du "
-                        "département émetteur."
-                    )
-                }
-            )
-        return attrs
