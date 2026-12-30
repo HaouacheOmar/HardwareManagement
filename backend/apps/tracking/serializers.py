@@ -19,6 +19,7 @@ from apps.organization.serializers import (
 from .models import (
     InstallationConsommable,
     LectureSNMP,
+    NotificationAlerte,
     ReleveCompteur,
     RetourConsommable,
 )
@@ -162,6 +163,8 @@ class ResultatTestSNMPSerializer(serializers.Serializer):
     numero_serie_lu = serializers.CharField(read_only=True)
     sys_descr = serializers.CharField(read_only=True)
     sys_name = serializers.CharField(read_only=True)
+    code_erreur = serializers.CharField(read_only=True)
+    numero_serie_attendu = serializers.CharField(read_only=True)
 
 
 # ---------------------------------------------------------------------------
@@ -258,6 +261,8 @@ class LectureSNMPDetailSerializer(serializers.ModelSerializer):
             "statut",
             "statut_display",
             "message",
+            "code_erreur",
+            "numero_serie_attendu",
             "source",
             "source_display",
         ]
@@ -433,3 +438,103 @@ class RetourDiagnosticSerializer(serializers.Serializer):
     compteur_inv_fin = serializers.IntegerField(
         min_value=0, required=False, allow_null=True
     )
+
+
+# ---------------------------------------------------------------------------
+# Alertes SNMP (notifications) et corrections
+# ---------------------------------------------------------------------------
+
+
+class NotificationAlerteSerializer(serializers.ModelSerializer):
+    """Notification persistée affichée dans la cloche des comptes IT."""
+
+    investissement = InvestissementSummarySerializer(read_only=True)
+    type_notification_display = serializers.CharField(
+        source="get_type_notification_display", read_only=True
+    )
+    niveau_display = serializers.CharField(
+        source="get_niveau_display", read_only=True
+    )
+    code_erreur = serializers.SerializerMethodField()
+    numero_serie_lu = serializers.SerializerMethodField()
+    numero_serie_attendu = serializers.SerializerMethodField()
+    adresse_ip = serializers.SerializerMethodField()
+    code_inventaire = serializers.SerializerMethodField()
+    designation = serializers.SerializerMethodField()
+    actions = serializers.SerializerMethodField()
+
+    class Meta:
+        model = NotificationAlerte
+        fields = [
+            "id",
+            "investissement",
+            "type_notification",
+            "type_notification_display",
+            "niveau",
+            "niveau_display",
+            "titre",
+            "message",
+            "donnees",
+            "code_erreur",
+            "numero_serie_lu",
+            "numero_serie_attendu",
+            "adresse_ip",
+            "code_inventaire",
+            "designation",
+            "actions",
+            "est_lue",
+            "est_resolue",
+            "date_resolution",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+    def _donnees(self, obj) -> dict:
+        return obj.donnees if isinstance(obj.donnees, dict) else {}
+
+    def get_code_erreur(self, obj) -> str:
+        return str(self._donnees(obj).get("code_erreur") or "")
+
+    def get_numero_serie_lu(self, obj) -> str:
+        return str(self._donnees(obj).get("numero_serie_lu") or "")
+
+    def get_numero_serie_attendu(self, obj) -> str:
+        return str(self._donnees(obj).get("numero_serie_attendu") or "")
+
+    def get_adresse_ip(self, obj) -> str:
+        return str(self._donnees(obj).get("adresse_ip") or "")
+
+    def get_code_inventaire(self, obj) -> str:
+        return str(
+            self._donnees(obj).get("code_inventaire")
+            or getattr(obj.investissement, "code_inventaire", "")
+            or ""
+        )
+
+    def get_designation(self, obj) -> str:
+        designation = self._donnees(obj).get("designation")
+        if designation:
+            return str(designation)
+        type_inv = getattr(obj.investissement, "type_investissement", None)
+        return getattr(type_inv, "designation", "") or ""
+
+    def get_actions(self, obj) -> list[dict]:
+        return [
+            {"code": "corriger_fiche", "libelle": "Corriger la fiche"},
+            {"code": "changer_adresse_ip", "libelle": "Changer l'adresse IP"},
+        ]
+
+
+class CorrigerFicheSnmpSerializer(serializers.Serializer):
+    """Série à appliquer à la fiche (par défaut la série lue dans l'alerte)."""
+
+    numero_serie = serializers.CharField(
+        required=False, allow_blank=True, max_length=100
+    )
+
+
+class ChangerAdresseIpSnmpSerializer(serializers.Serializer):
+    """Nouvelle adresse IP SNMP de l'équipement."""
+
+    adresse_ip = serializers.IPAddressField()

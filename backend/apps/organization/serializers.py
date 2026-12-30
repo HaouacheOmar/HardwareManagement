@@ -11,7 +11,8 @@ from apps.core.bruteforce import (
 )
 from apps.core.exceptions import AuthentificationError, TropDeTentativesError
 
-from .models import Departement, Employe
+from .models import Departement, Employe, Role, RoleMetier
+from .rbac import user_permissions
 
 
 class MessageSerializer(serializers.Serializer):
@@ -51,6 +52,8 @@ class EmployeSummarySerializer(serializers.ModelSerializer):
 class EmployeProfileSerializer(serializers.ModelSerializer):
     departement = DepartementSerializer(read_only=True)
     nom_complet = serializers.CharField(read_only=True)
+    role_libelle = serializers.SerializerMethodField()
+    permissions = serializers.SerializerMethodField()
 
     class Meta:
         model = Employe
@@ -62,11 +65,26 @@ class EmployeProfileSerializer(serializers.ModelSerializer):
             "nom_complet",
             "telephone",
             "role",
+            "role_libelle",
+            "permissions",
             "est_actif",
             "departement",
             "date_creation",
         )
         read_only_fields = fields
+
+    def get_role_libelle(self, obj: Employe) -> str:
+        libelle = (
+            RoleMetier.objects.filter(code=obj.role)
+            .values_list("libelle", flat=True)
+            .first()
+        )
+        if libelle:
+            return libelle
+        return dict(Role.choices).get(obj.role, obj.role)
+
+    def get_permissions(self, obj: Employe) -> list[str]:
+        return list(user_permissions(obj))
 
 
 class LoginSerializer(serializers.Serializer):
@@ -159,3 +177,36 @@ class ResetPasswordSerializer(serializers.Serializer):
 
 class ToggleActiveSerializer(serializers.Serializer):
     est_actif = serializers.BooleanField()
+
+
+class RoleMetierSerializer(serializers.ModelSerializer):
+    """Rôle fonctionnel personnel ou système avec ses privilèges."""
+
+    code = serializers.CharField(required=False, allow_blank=True, max_length=50)
+    description = serializers.CharField(
+        required=False, allow_blank=True, max_length=255
+    )
+    permissions = serializers.ListField(
+        child=serializers.CharField(), required=False
+    )
+
+    class Meta:
+        model = RoleMetier
+        fields = (
+            "id",
+            "code",
+            "libelle",
+            "description",
+            "est_systeme",
+            "permissions",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = ("id", "est_systeme", "created_at", "updated_at")
+
+
+class RolePermissionCatalogueSerializer(serializers.Serializer):
+    code = serializers.CharField()
+    libelle = serializers.CharField()
+    categorie = serializers.CharField()
+    description = serializers.CharField()

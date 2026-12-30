@@ -20,7 +20,10 @@ from apps.core.exceptions import BusinessLogicError
 def _parse_date(value: Any, param_name: str) -> date | None:
     if value is None or value == "":
         return None
-    parsed = parse_date(str(value))
+    try:
+        parsed = parse_date(str(value))
+    except ValueError:
+        parsed = None
     if parsed is None:
         raise BusinessLogicError(
             f"Le paramètre « {param_name} » doit être une date au format AAAA-MM-JJ.",

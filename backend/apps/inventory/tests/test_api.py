@@ -40,7 +40,7 @@ class InventoryAPITestCase(TestCase):
             nom="Gestion",
             prenom="Stock",
             departement=cls.it,
-            role=Role.GESTIONNAIRE_STOCK,
+            role=Role.OPERATEUR_IT,
         )
         cls.admin_it = Employe.objects.create_user(
             email="admin.it@example.com",

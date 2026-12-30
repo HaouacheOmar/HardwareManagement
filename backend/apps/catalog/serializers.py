@@ -11,7 +11,21 @@ from apps.organization.models import Departement
 from apps.organization.serializers import DepartementSummarySerializer
 
 
-class TypeConsommableSerializer(serializers.ModelSerializer):
+class StockAlertSerializerMixin:
+    """Mutualise le calcul et la validation du seuil d'alerte des référentiels."""
+
+    def get_est_en_alerte(self, obj) -> bool:
+        return obj.quantite_stock_actuelle <= obj.seuil_alerte
+
+    def validate_seuil_alerte(self, value):
+        if value < 0:
+            raise serializers.ValidationError(
+                "Le seuil d'alerte doit être positif ou nul."
+            )
+        return value
+
+
+class TypeConsommableSerializer(StockAlertSerializerMixin, serializers.ModelSerializer):
     """Serializer for consumable catalog types."""
 
     categorie_display = serializers.CharField(
@@ -52,16 +66,6 @@ class TypeConsommableSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
 
-    def get_est_en_alerte(self, obj) -> bool:
-        return obj.quantite_stock_actuelle <= obj.seuil_alerte
-
-    def validate_seuil_alerte(self, value):
-        if value < 0:
-            raise serializers.ValidationError(
-                "Le seuil d'alerte doit être positif ou nul."
-            )
-        return value
-
     def validate_rendement_theorique(self, value):
         if value is not None and value <= 0:
             raise serializers.ValidationError(
@@ -85,7 +89,9 @@ class TypeConsommableSummarySerializer(serializers.ModelSerializer):
         ]
 
 
-class TypeInvestissementSerializer(serializers.ModelSerializer):
+class TypeInvestissementSerializer(
+    StockAlertSerializerMixin, serializers.ModelSerializer
+):
     """Serializer for equipment catalog types."""
 
     categorie_display = serializers.CharField(
@@ -119,17 +125,6 @@ class TypeInvestissementSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
-
-    def get_est_en_alerte(self, obj) -> bool:
-        return obj.quantite_stock_actuelle <= obj.seuil_alerte
-
-    def validate_seuil_alerte(self, value):
-        if value < 0:
-            raise serializers.ValidationError(
-                "Le seuil d'alerte doit être positif ou nul."
-            )
-        return value
-
 
 class TypeInvestissementSummarySerializer(serializers.ModelSerializer):
     """Compact representation of an equipment type."""

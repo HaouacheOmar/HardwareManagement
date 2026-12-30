@@ -1,12 +1,17 @@
 from django.urls import path
 
 from .views import (
+    ChangerAdresseIpSnmpAPIView,
+    CorrigerFicheSnmpAPIView,
     DiagnostiquerRetourAPIView,
     InstallationConsommableDetailAPIView,
     InstallationConsommableListCreateAPIView,
     InstallerEquipementAPIView,
     LectureSNMPListAPIView,
     LireCompteurSNMPAPIView,
+    NotificationAlerteListAPIView,
+    NotificationAlerteMarquerLueAPIView,
+    NotificationAlerteToutLireAPIView,
     ReleveCompteurDetailAPIView,
     ReleveCompteurListCreateAPIView,
     RetirerConsommableAPIView,
@@ -35,4 +40,11 @@ urlpatterns = [
     path("retours/", RetourConsommableListCreateAPIView.as_view(), name="retour-list-create"),
     path("retours/<int:pk>/", RetourConsommableDetailAPIView.as_view(), name="retour-detail"),
     path("retours/<int:pk>/diagnostiquer/", DiagnostiquerRetourAPIView.as_view(), name="retour-diagnostiquer"),
+
+    # SNMP mismatch notifications and correction actions
+    path("notifications/", NotificationAlerteListAPIView.as_view(), name="notification-alerte-list"),
+    path("notifications/tout-lire/", NotificationAlerteToutLireAPIView.as_view(), name="notification-alerte-tout-lire"),
+    path("notifications/<int:pk>/lire/", NotificationAlerteMarquerLueAPIView.as_view(), name="notification-alerte-lire"),
+    path("equipements/<int:pk>/corriger-fiche/", CorrigerFicheSnmpAPIView.as_view(), name="equipement-corriger-fiche"),
+    path("equipements/<int:pk>/changer-adresse-ip/", ChangerAdresseIpSnmpAPIView.as_view(), name="equipement-changer-adresse-ip"),
 ]

@@ -24,6 +24,11 @@ from apps.catalog.selectors import (
 from apps.organization.models import Departement
 
 _UNSET = object()
+_BULK_CREATE_BATCH_SIZE = 500
+_DELETE_BATCH_SIZE = 500
+_TYPE_INVESTISSEMENT_SUMMARY_FIELDS = frozenset(
+    {"designation", "categorie", "marque", "reference", "unite_compteur"}
+)
 
 INVESTISSEMENT_TRANSITIONS: dict[str, set[str]] = {
     Investissement.Statut.EN_STOCK: {
@@ -66,20 +71,27 @@ CONSOMMABLE_TRANSITIONS: dict[str, set[str]] = {
 }
 
 
-def invalidate_types_investissement_cache() -> None:
-    """Invalide le cache de la liste des types d'investissement."""
-    cache.delete(CACHE_KEY_TYPES_INV_LIST)
+class CatalogCacheService:
+    """Centralise l'invalidation des clés de cache du catalogue."""
+
+    @staticmethod
+    def invalidate_types_investissement() -> None:
+        cache.delete(CACHE_KEY_TYPES_INV_LIST)
+
+    @staticmethod
+    def invalidate_types_consommable() -> None:
+        cache.delete(CACHE_KEY_TYPES_CONS_LIST)
+
+    @staticmethod
+    def invalidate_departement_assets(*, departement_id: int | None) -> None:
+        if departement_id is not None:
+            cache.delete(CACHE_KEY_DEPT_ASSETS.format(departement_id=departement_id))
 
 
-def invalidate_types_consommable_cache() -> None:
-    """Invalide le cache de la liste des types de consommable."""
-    cache.delete(CACHE_KEY_TYPES_CONS_LIST)
-
-
-def invalidate_departement_assets_cache(*, departement_id: int | None) -> None:
-    """Invalide le cache du parc matériel d'un département."""
-    if departement_id is not None:
-        cache.delete(CACHE_KEY_DEPT_ASSETS.format(departement_id=departement_id))
+# Alias de module conservés pour les appelants existants (inventory, tracking, tests).
+invalidate_types_investissement_cache = CatalogCacheService.invalidate_types_investissement
+invalidate_types_consommable_cache = CatalogCacheService.invalidate_types_consommable
+invalidate_departement_assets_cache = CatalogCacheService.invalidate_departement_assets
 
 
 def _normalize_optional_code(value: str | None) -> str | None:
@@ -172,6 +184,30 @@ def _validate_non_negative(value: int | None, field_label: str) -> None:
         raise ValidationError(f"{field_label} doit être positif ou nul.")
 
 
+def _schedule_departement_assets_invalidation(
+    *, type_investissement_id: int, summary_changed: bool
+) -> None:
+    """Invalide les caches de parc exposant le résumé du type modifié."""
+    if not summary_changed:
+        return
+    departement_ids = list(
+        Investissement.objects.filter(type_investissement_id=type_investissement_id)
+        .exclude(departement_actuel__isnull=True)
+        .values_list("departement_actuel_id", flat=True)
+        .distinct()
+    )
+    if not departement_ids:
+        return
+
+    def _invalidate() -> None:
+        for departement_id in departement_ids:
+            CatalogCacheService.invalidate_departement_assets(
+                departement_id=departement_id
+            )
+
+    transaction.on_commit(_invalidate)
+
+
 def _adjust_locked_stock(
     instance: TypeInvestissement | TypeConsommable,
     delta: int,
@@ -185,6 +221,16 @@ def _adjust_locked_stock(
         )
     instance.quantite_stock_actuelle = nouveau_stock
     instance.save(update_fields=["quantite_stock_actuelle", "updated_at"])
+
+
+def _transferer_stock(ancien_type_id: int, nouveau_type_id: int) -> None:
+    """Déplace une unité en stock d'un type d'investissement à l'autre (RG-02)."""
+    # Verrouillage par clé croissante pour éviter les interblocages.
+    for type_id in sorted((ancien_type_id, nouveau_type_id)):
+        adjust_type_investissement_stock(
+            type_investissement_id=type_id,
+            delta=1 if type_id == nouveau_type_id else -1,
+        )
 
 
 def _apply_updates(instance: Any, allowed_fields: set[str], fields: dict[str, Any]) -> list[str]:
@@ -224,7 +270,7 @@ def create_type_investissement(
     type_inv.full_clean()
     type_inv.save()
 
-    transaction.on_commit(invalidate_types_investissement_cache)
+    transaction.on_commit(CatalogCacheService.invalidate_types_investissement)
     return type_inv
 
 
@@ -251,7 +297,11 @@ def update_type_investissement(
     if updated_fields:
         locked.full_clean()
         locked.save(update_fields=[*updated_fields, "updated_at"])
-        transaction.on_commit(invalidate_types_investissement_cache)
+        transaction.on_commit(CatalogCacheService.invalidate_types_investissement)
+        _schedule_departement_assets_invalidation(
+            type_investissement_id=locked.pk,
+            summary_changed=bool(_TYPE_INVESTISSEMENT_SUMMARY_FIELDS.intersection(updated_fields)),
+        )
     return locked
 
 
@@ -266,7 +316,7 @@ def adjust_type_investissement_stock(
     if delta == 0:
         return locked
     _adjust_locked_stock(locked, delta)
-    transaction.on_commit(invalidate_types_investissement_cache)
+    transaction.on_commit(CatalogCacheService.invalidate_types_investissement)
     return locked
 
 
@@ -280,21 +330,25 @@ def set_type_investissement_compatibilites(
     locked = TypeInvestissement.objects.select_for_update().get(pk=type_investissement.pk)
     target_ids = {cons.pk for cons in type_consommables}
 
-    Compatibilite.objects.filter(type_investissement=locked).exclude(
-        type_consommable_id__in=target_ids
-    ).delete()
-
-    existing_ids = set(
+    existing = dict(
         Compatibilite.objects.filter(type_investissement=locked).values_list(
-            "type_consommable_id", flat=True
+            "type_consommable_id", "id"
         )
     )
+    to_delete_ids = [
+        pk for cons_id, pk in existing.items() if cons_id not in target_ids
+    ]
+    for start in range(0, len(to_delete_ids), _DELETE_BATCH_SIZE):
+        Compatibilite.objects.filter(
+            pk__in=to_delete_ids[start : start + _DELETE_BATCH_SIZE]
+        ).delete()
+
     to_create = [
         Compatibilite(type_investissement=locked, type_consommable_id=cons_id)
-        for cons_id in target_ids - existing_ids
+        for cons_id in target_ids - existing.keys()
     ]
     if to_create:
-        Compatibilite.objects.bulk_create(to_create)
+        Compatibilite.objects.bulk_create(to_create, batch_size=_BULK_CREATE_BATCH_SIZE)
 
     return list(
         Compatibilite.objects.select_related("type_investissement", "type_consommable")
@@ -361,7 +415,7 @@ def create_type_consommable(
     type_cons.full_clean()
     type_cons.save()
 
-    transaction.on_commit(invalidate_types_consommable_cache)
+    transaction.on_commit(CatalogCacheService.invalidate_types_consommable)
     return type_cons
 
 
@@ -392,11 +446,24 @@ def update_type_consommable(
         raise ValidationError("Le rendement théorique doit être strictement positif.")
 
     locked = TypeConsommable.objects.select_for_update().get(pk=type_consommable.pk)
+    if (
+        "est_tracable_unitairement" in fields
+        and fields["est_tracable_unitairement"] != locked.est_tracable_unitairement
+        and (locked.quantite_stock_actuelle or locked.consommables.exists())
+    ):
+        raise ValidationError(
+            {
+                "est_tracable_unitairement": (
+                    "La traçabilité ne peut plus changer : ce type a du stock ou "
+                    "des unités physiques enregistrées (RG-02)."
+                )
+            }
+        )
     updated_fields = _apply_updates(locked, allowed_fields, fields)
     if updated_fields:
         locked.full_clean()
         locked.save(update_fields=[*updated_fields, "updated_at"])
-        transaction.on_commit(invalidate_types_consommable_cache)
+        transaction.on_commit(CatalogCacheService.invalidate_types_consommable)
     return locked
 
 
@@ -411,7 +478,7 @@ def adjust_type_consommable_stock(
     if delta == 0:
         return locked
     _adjust_locked_stock(locked, delta)
-    transaction.on_commit(invalidate_types_consommable_cache)
+    transaction.on_commit(CatalogCacheService.invalidate_types_consommable)
     return locked
 
 
@@ -471,11 +538,13 @@ def create_investissement(
 
     if statut == Investissement.Statut.EN_STOCK:
         _adjust_locked_stock(locked_type, 1)
-        transaction.on_commit(invalidate_types_investissement_cache)
+        transaction.on_commit(CatalogCacheService.invalidate_types_investissement)
     elif departement_actuel is not None:
         dept_id = departement_actuel.pk
         transaction.on_commit(
-            lambda: invalidate_departement_assets_cache(departement_id=dept_id)
+            lambda: CatalogCacheService.invalidate_departement_assets(
+                departement_id=dept_id
+            )
         )
 
     return inv
@@ -510,19 +579,213 @@ def update_investissement(
             fields[text_field] = (fields[text_field] or "").strip()
 
     locked = Investissement.objects.select_for_update().get(pk=investissement.pk)
+    ancien_type_id = locked.type_investissement_id
     updated_fields = _apply_updates(locked, allowed_fields, fields)
     if updated_fields:
         locked.full_clean()
         locked.save(update_fields=[*updated_fields, "updated_at"])
+        if (
+            locked.type_investissement_id != ancien_type_id
+            and locked.statut == Investissement.Statut.EN_STOCK
+        ):
+            _transferer_stock(ancien_type_id, locked.type_investissement_id)
+        if "numero_serie" in updated_fields or "adresse_ip" in updated_fields:
+            from django.utils import timezone as _timezone
+
+            from apps.tracking.models import NotificationAlerte
+
+            NotificationAlerte.objects.filter(
+                investissement=locked,
+                est_resolue=False,
+            ).update(
+                est_resolue=True,
+                est_lue=True,
+                date_resolution=_timezone.now(),
+                updated_at=_timezone.now(),
+            )
         if locked.departement_actuel_id is not None:
             dept_id = locked.departement_actuel_id
             transaction.on_commit(
-                lambda: invalidate_departement_assets_cache(departement_id=dept_id)
+                lambda: CatalogCacheService.invalidate_departement_assets(
+                    departement_id=dept_id
+                )
             )
     return locked
 
 
-@transaction.atomic
+class StatutTransitionService:
+    """Squelette OO d'une transition de statut avec synchronisation du stock."""
+
+    transitions: dict[str, set[str]]
+    en_stock_statut: str
+    same_statut_message: str
+
+    def __init__(self, instance):
+        self.instance = instance
+
+    @transaction.atomic
+    def execute(self, *, new_statut: str, **options: Any):
+        self._validate_options(**options)
+        locked = self._lock_entity()
+        old_statut = locked.statut
+
+        if new_statut == old_statut:
+            raise ValidationError(self.same_statut_message.format(statut=new_statut))
+        allowed_targets = self.transitions.get(old_statut, set())
+        if new_statut not in allowed_targets:
+            raise ValidationError(
+                f"Transition de statut interdite : {old_statut} → {new_statut}."
+            )
+
+        context = self._capture_context(locked)
+        update_fields = self._apply_transition(locked, new_statut, **options)
+        locked.full_clean()
+        locked.save(update_fields=[*update_fields, "updated_at"])
+
+        stock_changed = self._sync_stock(locked, old_statut, new_statut)
+        self._schedule_invalidation(locked, context, stock_changed)
+        return locked
+
+    def _validate_options(self, **options: Any) -> None:
+        return None
+
+    def _lock_entity(self):
+        raise NotImplementedError
+
+    def _capture_context(self, locked):
+        return None
+
+    def _apply_transition(self, locked, new_statut: str, **options: Any) -> list[str]:
+        raise NotImplementedError
+
+    def _sync_stock(self, locked, old_statut: str, new_statut: str) -> bool:
+        if old_statut == self.en_stock_statut and new_statut != self.en_stock_statut:
+            delta = -1
+        elif old_statut != self.en_stock_statut and new_statut == self.en_stock_statut:
+            delta = 1
+        else:
+            return False
+        self._apply_stock_delta(locked, delta)
+        return True
+
+    def _apply_stock_delta(self, locked, delta: int) -> None:
+        raise NotImplementedError
+
+    def _schedule_invalidation(self, locked, context, stock_changed: bool) -> None:
+        raise NotImplementedError
+
+
+class InvestissementStatutTransitionService(StatutTransitionService):
+    """Transition de statut d'un équipement physique."""
+
+    transitions = INVESTISSEMENT_TRANSITIONS
+    en_stock_statut = Investissement.Statut.EN_STOCK
+    same_statut_message = "L'investissement est déjà au statut {statut}."
+
+    def _lock_entity(self) -> Investissement:
+        return (
+            Investissement.objects.select_for_update()
+            .select_related("type_investissement")
+            .get(pk=self.instance.pk)
+        )
+
+    def _capture_context(self, locked: Investissement) -> int | None:
+        return locked.departement_actuel_id
+
+    def _apply_transition(
+        self,
+        locked: Investissement,
+        new_statut: str,
+        *,
+        departement_actuel: Departement | None | object = _UNSET,
+    ) -> list[str]:
+        old_dept_id = locked.departement_actuel_id
+        if new_statut == Investissement.Statut.AFFECTE:
+            if departement_actuel is _UNSET or departement_actuel is None:
+                if old_dept_id is None:
+                    raise ValidationError(
+                        "Un département destinataire est requis pour passer au statut AFFECTE."
+                    )
+            else:
+                locked.departement_actuel = departement_actuel
+        elif new_statut == Investissement.Statut.EN_STOCK:
+            locked.departement_actuel = None
+        elif departement_actuel is not _UNSET:
+            locked.departement_actuel = departement_actuel
+
+        locked.statut = new_statut
+        return ["statut", "departement_actuel"]
+
+    def _apply_stock_delta(self, locked: Investissement, delta: int) -> None:
+        locked_type = TypeInvestissement.objects.select_for_update().get(
+            pk=locked.type_investissement_id
+        )
+        _adjust_locked_stock(locked_type, delta)
+
+    def _schedule_invalidation(
+        self, locked: Investissement, context: int | None, stock_changed: bool
+    ) -> None:
+        old_dept_id = context
+        new_dept_id = locked.departement_actuel_id
+
+        def _invalidate_caches() -> None:
+            if stock_changed:
+                CatalogCacheService.invalidate_types_investissement()
+            CatalogCacheService.invalidate_departement_assets(
+                departement_id=old_dept_id
+            )
+            if new_dept_id != old_dept_id:
+                CatalogCacheService.invalidate_departement_assets(
+                    departement_id=new_dept_id
+                )
+
+        transaction.on_commit(_invalidate_caches)
+
+
+class ConsommableStatutTransitionService(StatutTransitionService):
+    """Transition de statut d'un consommable physique traçable."""
+
+    transitions = CONSOMMABLE_TRANSITIONS
+    en_stock_statut = Consommable.Statut.EN_STOCK
+    same_statut_message = "Le consommable est déjà au statut {statut}."
+
+    def _validate_options(self, *, usage_declare: int | None = None, **_) -> None:
+        if usage_declare is not None:
+            _validate_non_negative(usage_declare, "L'usage déclaré")
+
+    def _lock_entity(self) -> Consommable:
+        # Ordre de verrouillage homogène avec les autres flux : type puis pièce.
+        locked_type = TypeConsommable.objects.select_for_update().get(
+            pk=self.instance.type_consommable_id
+        )
+        locked = Consommable.objects.select_for_update().get(pk=self.instance.pk)
+        locked.type_consommable = locked_type
+        return locked
+
+    def _apply_transition(
+        self,
+        locked: Consommable,
+        new_statut: str,
+        *,
+        usage_declare: int | None = None,
+    ) -> list[str]:
+        locked.statut = new_statut
+        update_fields = ["statut"]
+        if usage_declare is not None:
+            locked.usage_declare = usage_declare
+            update_fields.append("usage_declare")
+        return update_fields
+
+    def _apply_stock_delta(self, locked: Consommable, delta: int) -> None:
+        _adjust_locked_stock(locked.type_consommable, delta)
+
+    def _schedule_invalidation(
+        self, locked: Consommable, context: None, stock_changed: bool
+    ) -> None:
+        if stock_changed:
+            transaction.on_commit(CatalogCacheService.invalidate_types_consommable)
+
+
 def change_investissement_statut(
     *,
     investissement: Investissement,
@@ -530,65 +793,10 @@ def change_investissement_statut(
     departement_actuel: Departement | None | object = _UNSET,
 ) -> Investissement:
     """Effectue une transition d'état stricte sur un investissement et synchronise le stock."""
-    locked = (
-        Investissement.objects.select_for_update()
-        .select_related("type_investissement")
-        .get(pk=investissement.pk)
+    return InvestissementStatutTransitionService(investissement).execute(
+        new_statut=new_statut,
+        departement_actuel=departement_actuel,
     )
-    old_statut = locked.statut
-    old_dept_id = locked.departement_actuel_id
-
-    if new_statut == old_statut:
-        raise ValidationError(f"L'investissement est déjà au statut {new_statut}.")
-
-    allowed_targets = INVESTISSEMENT_TRANSITIONS.get(old_statut, set())
-    if new_statut not in allowed_targets:
-        raise ValidationError(
-            f"Transition de statut interdite : {old_statut} → {new_statut}."
-        )
-
-    if new_statut == Investissement.Statut.AFFECTE:
-        if departement_actuel is _UNSET or departement_actuel is None:
-            if old_dept_id is None:
-                raise ValidationError(
-                    "Un département destinataire est requis pour passer au statut AFFECTE."
-                )
-        else:
-            locked.departement_actuel = departement_actuel
-    elif new_statut == Investissement.Statut.EN_STOCK:
-        locked.departement_actuel = None
-    elif departement_actuel is not _UNSET:
-        locked.departement_actuel = departement_actuel
-
-    locked.statut = new_statut
-    locked.full_clean()
-    locked.save(update_fields=["statut", "departement_actuel", "updated_at"])
-
-    stock_changed = False
-    if old_statut == Investissement.Statut.EN_STOCK and new_statut != Investissement.Statut.EN_STOCK:
-        locked_type = TypeInvestissement.objects.select_for_update().get(
-            pk=locked.type_investissement_id
-        )
-        _adjust_locked_stock(locked_type, -1)
-        stock_changed = True
-    elif old_statut != Investissement.Statut.EN_STOCK and new_statut == Investissement.Statut.EN_STOCK:
-        locked_type = TypeInvestissement.objects.select_for_update().get(
-            pk=locked.type_investissement_id
-        )
-        _adjust_locked_stock(locked_type, 1)
-        stock_changed = True
-
-    new_dept_id = locked.departement_actuel_id
-
-    def _invalidate_caches() -> None:
-        if stock_changed:
-            invalidate_types_investissement_cache()
-        invalidate_departement_assets_cache(departement_id=old_dept_id)
-        if new_dept_id != old_dept_id:
-            invalidate_departement_assets_cache(departement_id=new_dept_id)
-
-    transaction.on_commit(_invalidate_caches)
-    return locked
 
 
 @transaction.atomic
@@ -613,7 +821,9 @@ def update_investissement_compteur(
     if locked.departement_actuel_id is not None:
         dept_id = locked.departement_actuel_id
         transaction.on_commit(
-            lambda: invalidate_departement_assets_cache(departement_id=dept_id)
+            lambda: CatalogCacheService.invalidate_departement_assets(
+                departement_id=dept_id
+            )
         )
     return locked
 
@@ -646,7 +856,7 @@ def create_consommable(
     cons.save()
 
     _adjust_locked_stock(locked_type, 1)
-    transaction.on_commit(invalidate_types_consommable_cache)
+    transaction.on_commit(CatalogCacheService.invalidate_types_consommable)
     return cons
 
 
@@ -663,7 +873,11 @@ def update_consommable(
     if "code_barre_lot" in fields:
         fields["code_barre_lot"] = _normalize_optional_code(fields["code_barre_lot"])
 
-    locked = Consommable.objects.select_for_update().get(pk=consommable.pk)
+    locked = (
+        Consommable.objects.select_for_update()
+        .select_related("type_consommable")
+        .get(pk=consommable.pk)
+    )
     updated_fields = _apply_updates(locked, allowed_fields, fields)
     if updated_fields:
         locked.full_clean()
@@ -671,7 +885,6 @@ def update_consommable(
     return locked
 
 
-@transaction.atomic
 def change_consommable_statut(
     *,
     consommable: Consommable,
@@ -679,49 +892,7 @@ def change_consommable_statut(
     usage_declare: int | None = None,
 ) -> Consommable:
     """Effectue une transition d'état stricte sur un consommable et synchronise le stock."""
-    if usage_declare is not None:
-        _validate_non_negative(usage_declare, "L'usage déclaré")
-
-    locked = (
-        Consommable.objects.select_for_update()
-        .select_related("type_consommable")
-        .get(pk=consommable.pk)
+    return ConsommableStatutTransitionService(consommable).execute(
+        new_statut=new_statut,
+        usage_declare=usage_declare,
     )
-    old_statut = locked.statut
-
-    if new_statut == old_statut:
-        raise ValidationError(f"Le consommable est déjà au statut {new_statut}.")
-
-    allowed_targets = CONSOMMABLE_TRANSITIONS.get(old_statut, set())
-    if new_statut not in allowed_targets:
-        raise ValidationError(
-            f"Transition de statut interdite : {old_statut} → {new_statut}."
-        )
-
-    locked.statut = new_statut
-    update_fields = ["statut", "updated_at"]
-    if usage_declare is not None:
-        locked.usage_declare = usage_declare
-        update_fields.append("usage_declare")
-
-    locked.full_clean()
-    locked.save(update_fields=update_fields)
-
-    stock_changed = False
-    if old_statut == Consommable.Statut.EN_STOCK and new_statut != Consommable.Statut.EN_STOCK:
-        locked_type = TypeConsommable.objects.select_for_update().get(
-            pk=locked.type_consommable_id
-        )
-        _adjust_locked_stock(locked_type, -1)
-        stock_changed = True
-    elif old_statut != Consommable.Statut.EN_STOCK and new_statut == Consommable.Statut.EN_STOCK:
-        locked_type = TypeConsommable.objects.select_for_update().get(
-            pk=locked.type_consommable_id
-        )
-        _adjust_locked_stock(locked_type, 1)
-        stock_changed = True
-
-    if stock_changed:
-        transaction.on_commit(invalidate_types_consommable_cache)
-
-    return locked

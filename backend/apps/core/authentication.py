@@ -33,6 +33,13 @@ def enforce_csrf(request: Request) -> None:
         raise PermissionDenied(f"Échec de vérification CSRF : {reason}")
 
 
+def token_matches_password(token, user) -> bool:
+    """Faux si le mot de passe a changé depuis l'émission du jeton."""
+    return not jwt_settings.CHECK_REVOKE_TOKEN or token.get(
+        jwt_settings.REVOKE_TOKEN_CLAIM
+    ) == get_md5_hash_password(user.password)
+
+
 class CookieJWTAuthentication(JWTAuthentication):
     """Lit l'access token depuis le cookie HttpOnly et contrôle le compte."""
 
@@ -68,7 +75,9 @@ class CookieJWTAuthentication(JWTAuthentication):
             raise InvalidToken("Le jeton ne contient aucun identifiant utilisateur.")
 
         try:
-            user = self.user_model.objects.get(**{jwt_settings.USER_ID_FIELD: user_id})
+            user = self.user_model.objects.select_related("departement").get(
+                **{jwt_settings.USER_ID_FIELD: user_id}
+            )
         except self.user_model.DoesNotExist as exc:
             raise AuthenticationFailed(
                 "Utilisateur introuvable.",
@@ -81,9 +90,7 @@ class CookieJWTAuthentication(JWTAuthentication):
                 code="account_disabled",
             )
 
-        if jwt_settings.CHECK_REVOKE_TOKEN and validated_token.get(
-            jwt_settings.REVOKE_TOKEN_CLAIM
-        ) != get_md5_hash_password(user.password):
+        if not token_matches_password(validated_token, user):
             raise AuthenticationFailed(
                 "Le mot de passe a changé, reconnectez-vous.",
                 code="password_changed",

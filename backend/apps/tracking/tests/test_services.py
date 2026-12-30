@@ -51,7 +51,7 @@ class TrackingServiceTestCase(TestCase):
             nom="Gestion",
             prenom="Stock",
             departement=cls.it,
-            role=Role.GESTIONNAIRE_STOCK,
+            role=Role.OPERATEUR_IT,
         )
         cls.transmetteur = Employe.objects.create_user(
             email="transmetteur@example.com",

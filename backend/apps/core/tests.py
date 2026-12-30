@@ -5,7 +5,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from django.apps import apps
 from django.conf import settings
+from django.db.models import JSONField
 from django.http import HttpResponse
 from django.test import SimpleTestCase, override_settings
 from django.utils.csp import CSP
@@ -18,13 +20,16 @@ from rest_framework_simplejwt.utils import get_md5_hash_password
 
 from apps.core.authentication import CookieJWTAuthentication, enforce_csrf
 from apps.core.cookies import clear_auth_cookies, set_auth_cookies
+from apps.core.date_filters import parse_date_range
 from apps.core.error_logging import log_failed_operation
 from apps.core.exceptions import (
+    BusinessLogicError,
     ServiceITRequisError,
     StockInsuffisantError,
     TransitionStatutInvalideError,
     custom_exception_handler,
 )
+from apps.core.fields import JSONTextField
 from apps.core.pagination import StandardResultsSetPagination
 from apps.core.views import ApiDocsView
 
@@ -111,7 +116,7 @@ class CookieJWTAuthenticationTests(SimpleTestCase):
         authentication = CookieJWTAuthentication()
         authentication.user_model = MagicMock()
         authentication.user_model.DoesNotExist = type("DoesNotExist", (Exception,), {})
-        authentication.user_model.objects.get.return_value = user
+        authentication.user_model.objects.select_related.return_value.get.return_value = user
         return authentication
 
     def test_active_user_is_returned(self):
@@ -311,3 +316,55 @@ class ErrorLoggingTests(SimpleTestCase):
             self.assertFalse(old_file.exists())
             assert path is not None
             self.assertTrue(path.exists())
+
+
+class JSONTextFieldTests(SimpleTestCase):
+    def test_no_server_side_json_feature_is_required(self):
+        """SQL Server 2012 n'a ni JSONField ni ISJSON."""
+        connection = SimpleNamespace(
+            data_type_check_constraints={"JSONField": "(ISJSON (%(column)s) = 1)"},
+        )
+        field = JSONTextField(default=dict)
+        field.set_attributes_from_name("donnees")
+
+        self.assertIsNone(field.db_check(connection))
+        self.assertEqual(field._check_supported(["default"]), [])
+
+    def test_project_models_only_use_the_compatible_field(self):
+        for model in apps.get_models():
+            if not model.__module__.startswith("apps."):
+                continue
+            for field in model._meta.local_fields:
+                if isinstance(field, JSONField):
+                    self.assertIsInstance(field, JSONTextField, f"{model}.{field.name}")
+
+
+class DateFiltersTests(SimpleTestCase):
+    def test_plage_vide_renvoie_none(self):
+        self.assertEqual(parse_date_range({}), (None, None))
+        self.assertEqual(parse_date_range({"date_debut": "", "date_fin": ""}), (None, None))
+
+    def test_plage_valide(self):
+        debut, fin = parse_date_range(
+            {"date_debut": "2026-05-01", "date_fin": "2026-05-31"}
+        )
+        self.assertEqual(str(debut), "2026-05-01")
+        self.assertEqual(str(fin), "2026-05-31")
+
+    def test_format_invalide_leve_date_invalide(self):
+        with self.assertRaises(BusinessLogicError) as ctx:
+            parse_date_range({"date_debut": "10/05/2026"})
+        self.assertEqual(ctx.exception.code, "date_invalide")
+
+    def test_dates_hors_calendrier_levent_date_invalide(self):
+        for valeur in ("2026-13-99", "2026-99-99", "2026-02-30", "2026-01-32"):
+            with self.subTest(valeur=valeur):
+                with self.assertRaises(BusinessLogicError) as ctx:
+                    parse_date_range({"date_debut": valeur})
+                self.assertEqual(ctx.exception.code, "date_invalide")
+                self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_periode_inversee_leve_periode_invalide(self):
+        with self.assertRaises(BusinessLogicError) as ctx:
+            parse_date_range({"date_debut": "2026-05-31", "date_fin": "2026-05-01"})
+        self.assertEqual(ctx.exception.code, "periode_invalide")

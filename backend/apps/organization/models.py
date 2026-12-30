@@ -5,6 +5,7 @@ from __future__ import annotations
 from django.contrib.auth.models import AbstractBaseUser, PermissionsMixin
 from django.db import models
 
+from apps.core.fields import JSONTextField
 from apps.core.models import TimeStampedModel
 
 from .managers import EmployeManager
@@ -12,8 +13,32 @@ from .managers import EmployeManager
 
 class Role(models.TextChoices):
     ADMIN_IT = "ADMIN_IT", "Administrateur IT"
-    GESTIONNAIRE_STOCK = "GESTIONNAIRE_STOCK", "Gestionnaire de stock"
+    OPERATEUR_IT = "OPERATEUR_IT", "Opérateur IT"
     EMPLOYE = "EMPLOYE", "Employé"
+
+
+class RoleMetier(TimeStampedModel):
+    """Rôle fonctionnel persisté (rôles système protégés ou rôles personnalisés).
+
+    ``code`` est la valeur stockée dans ``Employe.role``. Les rôles système
+    (``ADMIN_IT``, ``OPERATEUR_IT``, ``EMPLOYE``) ne peuvent être ni modifiés
+    ni supprimés depuis l'API.
+    """
+
+    code = models.CharField("code", max_length=50, unique=True)
+    libelle = models.CharField("libellé", max_length=100)
+    description = models.CharField("description", max_length=255, blank=True)
+    est_systeme = models.BooleanField("rôle système", default=False)
+    permissions = JSONTextField("permissions", default=list, blank=True)
+
+    class Meta:
+        db_table = "org_role"
+        verbose_name = "rôle"
+        verbose_name_plural = "rôles"
+        ordering = ("est_systeme", "libelle")
+
+    def __str__(self) -> str:
+        return f"{self.code} - {self.libelle}"
 
 
 class Departement(TimeStampedModel):
@@ -55,8 +80,7 @@ class Employe(AbstractBaseUser, PermissionsMixin):
     telephone = models.CharField("téléphone", max_length=30, null=True, blank=True)
     role = models.CharField(
         "rôle",
-        max_length=30,
-        choices=Role.choices,
+        max_length=50,
         default=Role.EMPLOYE,
     )
     est_actif = models.BooleanField("actif", default=True, db_index=True)
@@ -80,12 +104,7 @@ class Employe(AbstractBaseUser, PermissionsMixin):
                 name="idx_employe_dept_actif",
             ),
         ]
-        constraints = [
-            models.CheckConstraint(
-                condition=models.Q(role__in=[choice.value for choice in Role]),
-                name="ck_employe_role",
-            ),
-        ]
+        constraints = []
 
     @property
     def is_active(self) -> bool:

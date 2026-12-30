@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.validators import validate_ipv46_address
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
@@ -20,17 +21,19 @@ from apps.catalog.services import (
     invalidate_types_consommable_cache,
     update_investissement_compteur,
 )
-from apps.core.cache import CacheKeys, invalidate, invalidate_prefix
+from apps.core.cache import CacheKeys, invalidate
 from apps.core.exceptions import (
     BusinessLogicError,
     ServiceITRequisError,
     TransitionStatutInvalideError,
 )
-from apps.organization.models import Employe, Role
+from apps.organization.models import Employe
+from apps.organization.rbac import user_can_handle_snmp_mismatch, user_has_permission
 
 from .models import (
     InstallationConsommable,
     LectureSNMP,
+    NotificationAlerte,
     ReleveCompteur,
     RetourConsommable,
 )
@@ -39,17 +42,45 @@ from .models import (
 SEUIL_USURE_NORMALE = 0.9
 # Écart minimal entre usage vérifié et usage déclaré pour qualifier une anomalie.
 RATIO_ANOMALIE_DEPT = 1.5
+# Nombre borné de tentatives lors d'un conflit de prélecture SNMP.
+MAX_TENTATIVES_DIAGNOSTIC = 2
+
+
+class _PrelectureSnmpObsolete(Exception):
+    """L'installation active a changé depuis la prélecture SNMP."""
+
+
+class _DiagnosticConcurrentError(BusinessLogicError):
+    """Conflit de concurrence persistant pendant le diagnostic d'un retour."""
+
+    status_code = 409
+    default_code = "diagnostic_concurrent"
+    default_message = (
+        "L'installation active a changé pendant le diagnostic. "
+        "Veuillez réessayer."
+    )
 
 
 
 def _assert_it_operator(operateur_it: Employe) -> None:
-    """Vérifie que l'opérateur est un compte actif du service informatique."""
-    departement = getattr(operateur_it, "departement", None)
-    if not getattr(operateur_it, "est_actif", False) or not (
-        departement and departement.est_service_it
+    """Vérifie que l'opérateur est un compte IT actif disposant d'un privilège suivi/stock."""
+    if not (
+        user_has_permission(operateur_it, "gerer_suivi", require_it=True)
+        or user_has_permission(operateur_it, "gerer_stock", require_it=True)
     ):
         raise ServiceITRequisError(
-            "L'opérateur doit être un compte actif du service informatique."
+            "L'opérateur doit être un compte actif du service informatique "
+            "autorisé à gérer le suivi ou le stock."
+        )
+
+
+def _assert_peut_corriger_snmp(operateur: Employe) -> None:
+    """Corrections SNMP réservées à ADMIN_IT et Opérateur IT du service IT."""
+    if not user_can_handle_snmp_mismatch(operateur):
+        raise ServiceITRequisError(
+            "Les corrections SNMP sont réservées à l'administrateur IT et à "
+            "l'opérateur IT du service informatique.",
+            code="correction_snmp_non_autorisee",
         )
 
 
@@ -68,10 +99,13 @@ def _assert_operateur_peut_agir(
 
     departement = getattr(operateur, "departement", None)
     if departement and departement.est_service_it:
-        if operateur.role not in (Role.ADMIN_IT, Role.GESTIONNAIRE_STOCK):
+        if not (
+            user_has_permission(operateur, "gerer_stock", require_it=True)
+            or user_has_permission(operateur, "gerer_suivi", require_it=True)
+        ):
             raise ServiceITRequisError(
-                "Cette action est réservée à l'administrateur ou au gestionnaire "
-                "de stock du service informatique."
+                "Cette action est réservée aux comptes IT autorisés à gérer "
+                "le stock ou le suivi d'exploitation."
             )
         return
 
@@ -106,7 +140,6 @@ def _invalidate_tracking_caches(
     for departement_id in {dept_id for dept_id in departement_ids if dept_id}:
         invalidate_departement_assets_cache(departement_id=departement_id)
     invalidate(CacheKeys.DASHBOARD_IT_SUMMARY)
-    invalidate_prefix("tracking:")
 
 
 def _get_attribution(consommable: Consommable):
@@ -149,14 +182,18 @@ def installer_consommable(
             code="compteur_invalide",
         )
 
+    # Ordre de verrouillage homogène avec le catalogue : type puis pièce.
+    TypeConsommable.objects.select_for_update().get(
+        pk=consommable.type_consommable_id
+    )
     locked_consommable = (
         Consommable.objects.select_for_update()
-        .select_related("type_consommable")
+        .select_related("type_consommable", "attribution__dotation")
         .get(pk=consommable.pk)
     )
     locked_investissement = (
         Investissement.objects.select_for_update()
-        .select_related("type_investissement", "departement_actuel")
+        .select_related("type_investissement")
         .get(pk=investissement.pk)
     )
 
@@ -243,11 +280,31 @@ def retirer_consommable(
     """Clôture une installation et marque le consommable comme consommé."""
     _assert_it_operator(operateur_it)
 
+    reference = (
+        InstallationConsommable.objects.filter(pk=installation.pk)
+        .values("consommable_id", "consommable__type_consommable_id")
+        .first()
+    )
+    if reference is None:
+        raise InstallationConsommable.DoesNotExist(
+            "InstallationConsommable matching query does not exist."
+        )
+
+    # Ordre de verrouillage homogène : type, pièce, puis installation.
+    TypeConsommable.objects.select_for_update().get(
+        pk=reference["consommable__type_consommable_id"]
+    )
+    locked_consommable = (
+        Consommable.objects.select_for_update()
+        .select_related("type_consommable")
+        .get(pk=reference["consommable_id"])
+    )
     locked = (
         InstallationConsommable.objects.select_for_update()
-        .select_related("consommable", "investissement")
+        .select_related("investissement__type_investissement")
         .get(pk=installation.pk)
     )
+    locked.consommable = locked_consommable
 
     if locked.date_retrait is not None:
         raise BusinessLogicError(
@@ -262,9 +319,6 @@ def retirer_consommable(
             code="compteur_incoherent",
         )
 
-    locked_consommable = Consommable.objects.select_for_update().get(
-        pk=locked.consommable_id
-    )
     if locked_consommable.statut != Consommable.Statut.INSTALLE:
         raise TransitionStatutInvalideError(
             f"Le consommable {locked_consommable} n'est pas installé "
@@ -309,7 +363,7 @@ def installer_equipement(
     """
     locked = (
         Investissement.objects.select_for_update()
-        .select_related("departement_actuel")
+        .select_related("departement_actuel", "type_investissement")
         .get(pk=investissement.pk)
     )
     _assert_operateur_peut_agir(
@@ -388,7 +442,6 @@ def tester_connexion_snmp(
 ):
     """Teste la communication SNMP avec un équipement (paramètres du formulaire ou enregistrés)."""
     locked = Investissement.objects.select_related(
-        "departement_actuel",
         "type_investissement",
     ).get(pk=investissement.pk)
     _assert_operateur_peut_agir(
@@ -450,7 +503,11 @@ def enregistrer_releve_compteur(
             code="compteur_incoherent",
         )
 
-    locked = Investissement.objects.select_for_update().get(pk=investissement.pk)
+    locked = (
+        Investissement.objects.select_for_update()
+        .select_related("type_investissement")
+        .get(pk=investissement.pk)
+    )
 
     _assert_operateur_peut_agir(
         operateur_it, departement_id=locked.departement_actuel_id
@@ -481,7 +538,7 @@ def enregistrer_releve_compteur(
 
     source = ReleveCompteur.Source.MANUEL
     if lecture_snmp is not None:
-        lecture = LectureSNMP.objects.get(pk=lecture_snmp.pk)
+        lecture = lecture_snmp
         if lecture.investissement_id != locked.pk:
             raise BusinessLogicError(
                 "La lecture SNMP ne concerne pas cet équipement.",
@@ -537,8 +594,29 @@ def lire_compteur_snmp(
     sont ceux du relevé : gestionnaire de stock IT ou employé du département
     détenteur.
     """
-    locked = Investissement.objects.select_related("departement_actuel").get(
-        pk=investissement.pk
+    locked = (
+        Investissement.objects.select_related("type_investissement")
+        .only(
+            "id",
+            "departement_actuel_id",
+            "adresse_ip",
+            "snmp_actif",
+            "snmp_version",
+            "snmp_community",
+            "snmp_oid_compteur",
+            "snmp_port",
+            "numero_serie",
+            "code_inventaire",
+            "statut",
+            "compteur_actuel",
+            "type_investissement__id",
+            "type_investissement__designation",
+            "type_investissement__categorie",
+            "type_investissement__marque",
+            "type_investissement__reference",
+            "type_investissement__unite_compteur",
+        )
+        .get(pk=investissement.pk)
     )
     _assert_operateur_peut_agir(
         operateur, departement_id=locked.departement_actuel_id
@@ -549,12 +627,28 @@ def lire_compteur_snmp(
     return snmp.lire_compteur(investissement=locked)
 
 
-def derniere_lecture_snmp(
-    *, operateur: Employe, investissement: Investissement
+def derniere_lecture_snmp_pour_investissement_id(
+    *, operateur: Employe, investissement_id: int
 ) -> LectureSNMP | None:
-    """Dernière lecture SNMP réussie, si l'opérateur peut voir l'équipement."""
-    locked = Investissement.objects.select_related("departement_actuel").get(
-        pk=investissement.pk
+    """Dernière lecture SNMP réussie, chargée en une requête minimale."""
+    locked = (
+        Investissement.objects.select_related("type_investissement")
+        .only(
+            "id",
+            "departement_actuel_id",
+            "code_inventaire",
+            "numero_serie",
+            "statut",
+            "compteur_actuel",
+            "snmp_actif",
+            "type_investissement__id",
+            "type_investissement__designation",
+            "type_investissement__categorie",
+            "type_investissement__marque",
+            "type_investissement__reference",
+            "type_investissement__unite_compteur",
+        )
+        .get(pk=investissement_id)
     )
     _assert_operateur_peut_agir(
         operateur, departement_id=locked.departement_actuel_id
@@ -562,7 +656,20 @@ def derniere_lecture_snmp(
 
     from . import snmp
 
-    return snmp.derniere_lecture_reussie(investissement=locked)
+    lecture = snmp.derniere_lecture_reussie(investissement=locked)
+    if lecture is not None:
+        lecture.investissement = locked
+    return lecture
+
+
+def derniere_lecture_snmp(
+    *, operateur: Employe, investissement: Investissement
+) -> LectureSNMP | None:
+    """Dernière lecture SNMP réussie, si l'opérateur peut voir l'équipement."""
+    return derniere_lecture_snmp_pour_investissement_id(
+        operateur=operateur,
+        investissement_id=investissement.pk,
+    )
 
 
 
@@ -609,9 +716,12 @@ def declarer_retour_consommable(
                 code="quantite_invalide",
             )
 
+        TypeConsommable.objects.select_for_update().get(
+            pk=type_consommable.pk
+        )
         locked_consommable = (
             Consommable.objects.select_for_update()
-            .select_related("type_consommable")
+            .select_related("type_consommable", "attribution__dotation")
             .get(pk=consommable.pk)
         )
         if locked_consommable.type_consommable_id != type_consommable.pk:
@@ -651,14 +761,20 @@ def declarer_retour_consommable(
             )
         locked_consommable = None
 
-    retour = RetourConsommable.objects.create(
-        type_consommable=type_consommable,
-        consommable=locked_consommable,
-        departement_retour=declarant.departement,
-        quantite_retournee=quantite_retournee,
-        motif_retour=motif_retour.strip(),
-        usage_declare_dept=usage_declare_dept,
-    )
+    try:
+        retour = RetourConsommable.objects.create(
+            type_consommable=type_consommable,
+            consommable=locked_consommable,
+            departement_retour=declarant.departement,
+            quantite_retournee=quantite_retournee,
+            motif_retour=motif_retour.strip(),
+            usage_declare_dept=usage_declare_dept,
+        )
+    except IntegrityError as exc:
+        raise BusinessLogicError(
+            "Un dossier de retour existe déjà pour ce consommable.",
+            code="retour_deja_declare",
+        ) from exc
     return retour
 
 
@@ -691,10 +807,78 @@ def _verdict_automatique(
     return RetourConsommable.VerdictDiagnostic.USURE_NORMALE
 
 
+def _prelire_compteur_snmp_diagnostic(
+    *,
+    retour_id: int,
+    verdict_diagnostic: str | None,
+    compteur_inv_fin: int | None,
+) -> tuple[int, int | None] | None:
+    """Effectue hors transaction la lecture SNMP éventuelle du diagnostic.
+
+    Retourne ``(installation_id, compteur_lu)`` si une lecture a été tentée,
+    sinon ``None``. Les validations métier restent faites sous verrous dans
+    la transaction courte.
+    """
+    if compteur_inv_fin is not None:
+        return None
+    if verdict_diagnostic is not None and (
+        verdict_diagnostic not in RetourConsommable.VerdictDiagnostic.values
+    ):
+        return None
+
+    etat = (
+        RetourConsommable.objects.filter(pk=retour_id)
+        .values(
+            "verdict_diagnostic",
+            "consommable_id",
+            "type_consommable_id",
+            "consommable__type_consommable_id",
+        )
+        .first()
+    )
+    if etat is None or etat["verdict_diagnostic"] is not None:
+        return None
+    if etat["consommable_id"] is None:
+        return None
+    if (
+        etat["consommable__type_consommable_id"]
+        != etat["type_consommable_id"]
+    ):
+        return None
+
+    installation = (
+        InstallationConsommable.objects.filter(
+            consommable_id=etat["consommable_id"],
+            date_retrait__isnull=True,
+        )
+        .select_related("investissement")
+        .order_by("-date_installation", "-id")
+        .first()
+    )
+    if installation is None:
+        return None
+    equipement = installation.investissement
+    if not (equipement.snmp_actif and equipement.adresse_ip):
+        return None
+
+    from . import snmp
+
+    lecture = snmp.lire_compteur(investissement=equipement)
+    compteur_lu = None
+    if (
+        lecture.statut == LectureSNMP.Statut.SUCCES
+        and lecture.compteur is not None
+        and lecture.compteur >= installation.compteur_inv_debut
+    ):
+        compteur_lu = lecture.compteur
+    return installation.pk, compteur_lu
+
+
 def _cloturer_installation_active(
     *,
     consommable: Consommable,
     compteur_inv_fin: int | None,
+    prelecture_snmp: tuple[int, int | None] | None = None,
 ) -> int | None:
     """Clôt l'installation active du consommable et retourne l'usage vérifié."""
     installation = (
@@ -720,17 +904,11 @@ def _cloturer_installation_active(
 
     if compteur_inv_fin is None:
         equipement = installation.investissement
-        if equipement.snmp_actif and equipement.adresse_ip:
-            from . import snmp
-
-            lecture = snmp.lire_compteur(investissement=equipement)
-            if (
-                lecture.statut == LectureSNMP.Statut.SUCCES
-                and lecture.compteur is not None
-                and lecture.compteur >= installation.compteur_inv_debut
-            ):
-                compteur_inv_fin = lecture.compteur
-
+        if prelecture_snmp is not None and prelecture_snmp[0] == installation.pk:
+            if prelecture_snmp[1] is not None:
+                compteur_inv_fin = prelecture_snmp[1]
+        elif equipement.snmp_actif and equipement.adresse_ip:
+            raise _PrelectureSnmpObsolete
         if compteur_inv_fin is None:
             compteur_inv_fin = equipement.compteur_actuel
 
@@ -749,20 +927,23 @@ def _cloturer_installation_active(
 
 
 @transaction.atomic
-def valider_diagnostic_retour(
+def _valider_diagnostic_retour_en_transaction(
     *,
     retour: RetourConsommable,
     employe_it: Employe,
-    verdict_diagnostic: str | None = None,
-    commentaire_it: str | None = None,
-    compteur_inv_fin: int | None = None,
+    verdict_diagnostic: str | None,
+    commentaire_it: str | None,
+    compteur_inv_fin: int | None,
+    prelecture_snmp: tuple[int, int | None] | None,
 ) -> RetourConsommable:
-    """Clôt l'audit d'un retour, calcule l'usage réel et applique le verdict."""
-    _assert_it_operator(employe_it)
-
     locked = (
         RetourConsommable.objects.select_for_update()
-        .select_related("type_consommable", "consommable")
+        .select_related(
+            "type_consommable",
+            "consommable__type_consommable",
+            "departement_retour",
+            "employe_it",
+        )
         .get(pk=retour.pk)
     )
 
@@ -784,8 +965,14 @@ def valider_diagnostic_retour(
     statut_consommable: str | None = None
 
     if locked.consommable is not None:
-        locked_consommable = Consommable.objects.select_for_update().get(
-            pk=locked.consommable_id
+        # Ordre de verrouillage homogène : type puis pièce.
+        TypeConsommable.objects.select_for_update().get(
+            pk=locked.consommable.type_consommable_id
+        )
+        locked_consommable = (
+            Consommable.objects.select_for_update()
+            .select_related("type_consommable")
+            .get(pk=locked.consommable_id)
         )
         if locked_consommable.type_consommable_id != locked.type_consommable_id:
             raise BusinessLogicError(
@@ -797,6 +984,7 @@ def valider_diagnostic_retour(
         usage_verifie = _cloturer_installation_active(
             consommable=locked_consommable,
             compteur_inv_fin=compteur_inv_fin,
+            prelecture_snmp=prelecture_snmp,
         )
 
         if verdict_diagnostic is None:
@@ -866,6 +1054,43 @@ def valider_diagnostic_retour(
     return locked
 
 
+def valider_diagnostic_retour(
+    *,
+    retour: RetourConsommable,
+    employe_it: Employe,
+    verdict_diagnostic: str | None = None,
+    commentaire_it: str | None = None,
+    compteur_inv_fin: int | None = None,
+) -> RetourConsommable:
+    """Clôt l'audit d'un retour, calcule l'usage réel et applique le verdict.
+
+    La lecture SNMP éventuelle est effectuée hors transaction pour ne pas
+    conserver de verrous SQL Server pendant les délais réseau. Si
+    l'installation active change entre la prélecture et la transaction courte,
+    la transaction est annulée et une nouvelle prélecture est tentée dans une
+    limite bornée.
+    """
+    _assert_it_operator(employe_it)
+    for tentative in range(MAX_TENTATIVES_DIAGNOSTIC):
+        prelecture_snmp = _prelire_compteur_snmp_diagnostic(
+            retour_id=retour.pk,
+            verdict_diagnostic=verdict_diagnostic,
+            compteur_inv_fin=compteur_inv_fin,
+        )
+        try:
+            return _valider_diagnostic_retour_en_transaction(
+                retour=retour,
+                employe_it=employe_it,
+                verdict_diagnostic=verdict_diagnostic,
+                commentaire_it=commentaire_it,
+                compteur_inv_fin=compteur_inv_fin,
+                prelecture_snmp=prelecture_snmp,
+            )
+        except _PrelectureSnmpObsolete:
+            if tentative + 1 >= MAX_TENTATIVES_DIAGNOSTIC:
+                raise _DiagnosticConcurrentError() from None
+
+
 def get_installation_active(
     *, consommable: Consommable
 ) -> InstallationConsommable | None:
@@ -874,3 +1099,129 @@ def get_installation_active(
         consommable=consommable,
         date_retrait__isnull=True,
     ).first()
+
+
+# ---------------------------------------------------------------------------
+# Alertes SNMP et corrections de fiche / adresse IP
+# ---------------------------------------------------------------------------
+
+def _resoudre_notifications_incoherence(investissement: Investissement) -> int:
+    return NotificationAlerte.objects.filter(
+        investissement=investissement,
+        type_notification=NotificationAlerte.TypeNotification.INCOHERENCE_SERIE_SNMP,
+        est_resolue=False,
+    ).update(
+        est_resolue=True,
+        est_lue=True,
+        date_resolution=timezone.now(),
+        updated_at=timezone.now(),
+    )
+
+
+@transaction.atomic
+def corriger_fiche_snmp(
+    *,
+    operateur: Employe,
+    investissement: Investissement,
+    numero_serie: str | None = None,
+) -> Investissement:
+    """Corrige le numéro de série de la fiche avec la série lue par SNMP."""
+    _assert_peut_corriger_snmp(operateur)
+    locked = Investissement.objects.select_for_update().get(pk=investissement.pk)
+
+    valeur = (numero_serie or "").strip()
+    if not valeur:
+        notification = (
+            NotificationAlerte.objects.filter(
+                investissement=locked,
+                type_notification=NotificationAlerte.TypeNotification.INCOHERENCE_SERIE_SNMP,
+                est_resolue=False,
+            )
+            .order_by("-updated_at", "-id")
+            .first()
+        )
+        if notification is not None:
+            valeur = str(
+                (notification.donnees or {}).get("numero_serie_lu") or ""
+            ).strip()
+    if not valeur:
+        raise BusinessLogicError(
+            "Renseignez le numéro de série à appliquer à la fiche.",
+            code="numero_serie_obligatoire",
+        )
+    if len(valeur) > 100:
+        raise BusinessLogicError(
+            "Le numéro de série ne peut pas dépasser 100 caractères.",
+            code="numero_serie_invalide",
+        )
+
+    doublon = BusinessLogicError(
+        "Ce numéro de série est déjà attribué à un autre équipement.",
+        code="numero_serie_doublon",
+    )
+    if (
+        Investissement.objects.filter(numero_serie=valeur)
+        .exclude(pk=locked.pk)
+        .exists()
+    ):
+        raise doublon
+
+    locked.numero_serie = valeur
+    try:
+        locked.save(update_fields=["numero_serie", "updated_at"])
+    except IntegrityError as exc:  # pragma: no cover - course entre requêtes
+        raise doublon from exc
+    _resoudre_notifications_incoherence(locked)
+    if locked.departement_actuel_id is not None:
+        dept_id = locked.departement_actuel_id
+        transaction.on_commit(
+            lambda: invalidate_departement_assets_cache(departement_id=dept_id)
+        )
+    transaction.on_commit(lambda: invalidate(CacheKeys.DASHBOARD_IT_SUMMARY))
+    return locked
+
+
+@transaction.atomic
+def changer_adresse_ip_snmp(
+    *,
+    operateur: Employe,
+    investissement: Investissement,
+    adresse_ip: str,
+) -> Investissement:
+    """Change l'adresse IP SNMP d'un équipement depuis une alerte d'incohérence."""
+    _assert_peut_corriger_snmp(operateur)
+    ip = (adresse_ip or "").strip()
+    if not ip:
+        raise BusinessLogicError(
+            "L'adresse IP est obligatoire.",
+            code="adresse_ip_obligatoire",
+        )
+    try:
+        validate_ipv46_address(ip)
+    except DjangoValidationError as exc:
+        raise BusinessLogicError(
+            "L'adresse IP fournie n'est pas valide.",
+            code="adresse_ip_invalide",
+        ) from exc
+
+    locked = Investissement.objects.select_for_update().get(pk=investissement.pk)
+    if (
+        Investissement.objects.filter(adresse_ip=ip)
+        .exclude(pk=locked.pk)
+        .exists()
+    ):
+        raise BusinessLogicError(
+            "Cette adresse IP est déjà attribuée à un autre équipement.",
+            code="adresse_ip_doublon",
+        )
+
+    locked.adresse_ip = ip
+    locked.save(update_fields=["adresse_ip", "updated_at"])
+    _resoudre_notifications_incoherence(locked)
+    if locked.departement_actuel_id is not None:
+        dept_id = locked.departement_actuel_id
+        transaction.on_commit(
+            lambda: invalidate_departement_assets_cache(departement_id=dept_id)
+        )
+    transaction.on_commit(lambda: invalidate(CacheKeys.DASHBOARD_IT_SUMMARY))
+    return locked

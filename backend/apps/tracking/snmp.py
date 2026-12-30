@@ -15,7 +15,7 @@ from django.conf import settings
 
 from apps.catalog.models import Investissement, TypeInvestissement
 
-from .models import LectureSNMP
+from .models import LectureSNMP, NotificationAlerte
 
 # Printer MIB (RFC 3805) : compteur total et numéro de série constructeur.
 OID_COMPTEUR_STANDARD = "1.3.6.1.2.1.43.10.2.1.4.1.1"
@@ -26,6 +26,7 @@ OID_SYS_NAME = "1.3.6.1.2.1.1.5.0"
 
 TIMEOUT_PAR_DEFAUT = 2.0
 RETRIES_PAR_DEFAUT = 1
+CODE_ERREUR_SERIE_INCOHERENTE = "numero_serie_incoherent"
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,8 @@ class ResultatLecture:
     numero_serie_lu: str
     message: str
     duree_ms: int
+    code_erreur: str = ""
+    numero_serie_attendu: str = ""
 
 
 @dataclass(frozen=True)
@@ -50,6 +53,8 @@ class ResultatTestSNMP:
     numero_serie_lu: str = ""
     sys_descr: str = ""
     sys_name: str = ""
+    code_erreur: str = ""
+    numero_serie_attendu: str = ""
 
 
 def _valeur_texte(valeur) -> str:
@@ -209,11 +214,13 @@ async def _interroger_async(
             compteur=None,
             numero_serie_lu=numero_serie_lu,
             message=(
-                "IP incohérente : l'imprimante interrogée déclare le numéro "
-                f"de série « {numero_serie_lu} », alors que la fiche attend "
-                f"« {numero_serie_attendu} »."
+                "IP incohérente : numéro de série incohérent — l'imprimante "
+                f"interrogée déclare la série « {numero_serie_lu} », alors "
+                f"que la fiche attend « {numero_serie_attendu} »."
             ),
             duree_ms=duree_ms(),
+            code_erreur=CODE_ERREUR_SERIE_INCOHERENTE,
+            numero_serie_attendu=numero_serie_attendu or "",
         )
 
     return ResultatLecture(
@@ -318,20 +325,70 @@ async def _tester_mib2_async(
     )
 
 
+def _enregistrer_notification_incoherence(
+    *,
+    investissement: Investissement,
+    lecture: LectureSNMP,
+    resultat: ResultatLecture,
+) -> None:
+    """Crée ou réactive l'alerte unique de l'équipement (déduplication)."""
+    attendu = resultat.numero_serie_attendu or investissement.numero_serie or ""
+    try:
+        designation = investissement.type_investissement.designation
+    except Exception:  # noqa: BLE001 - relation non chargée / absente
+        designation = ""
+    donnees = {
+        "code_erreur": resultat.code_erreur,
+        "investissement_id": investissement.pk,
+        "code_inventaire": investissement.code_inventaire,
+        "designation": designation,
+        "adresse_ip": str(investissement.adresse_ip or ""),
+        "numero_serie_lu": resultat.numero_serie_lu,
+        "numero_serie_attendu": attendu,
+        "lecture_snmp_id": lecture.pk,
+        "actions": [
+            {"code": "corriger_fiche", "libelle": "Corriger la fiche"},
+            {"code": "changer_adresse_ip", "libelle": "Changer l'adresse IP"},
+        ],
+    }
+    NotificationAlerte.objects.update_or_create(
+        investissement=investissement,
+        type_notification=NotificationAlerte.TypeNotification.INCOHERENCE_SERIE_SNMP,
+        defaults={
+            "niveau": NotificationAlerte.Niveau.AVERTISSEMENT,
+            "titre": "Numéro de série SNMP incohérent",
+            "message": resultat.message,
+            "donnees": donnees,
+            "est_lue": False,
+            "est_resolue": False,
+            "date_resolution": None,
+        },
+    )
+
+
 def _enregistrer(
     *,
     investissement: Investissement,
     resultat: ResultatLecture,
     source: str,
 ) -> LectureSNMP:
-    return LectureSNMP.objects.create(
+    lecture = LectureSNMP.objects.create(
         investissement=investissement,
         compteur=resultat.compteur,
         numero_serie_lu=resultat.numero_serie_lu,
         statut=resultat.statut,
         message=resultat.message,
+        code_erreur=resultat.code_erreur,
+        numero_serie_attendu=resultat.numero_serie_attendu,
         source=source,
     )
+    if resultat.code_erreur == CODE_ERREUR_SERIE_INCOHERENTE:
+        _enregistrer_notification_incoherence(
+            investissement=investissement,
+            lecture=lecture,
+            resultat=resultat,
+        )
+    return lecture
 
 
 def _echec(
@@ -525,6 +582,8 @@ def tester_connexion(
             duree_ms=resultat.duree_ms,
             compteur=resultat.compteur,
             numero_serie_lu=resultat.numero_serie_lu,
+            code_erreur=resultat.code_erreur,
+            numero_serie_attendu=resultat.numero_serie_attendu,
         )
 
     return _executer_snmp(

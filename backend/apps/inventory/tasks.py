@@ -11,7 +11,7 @@ from pathlib import Path
 
 from celery import shared_task
 from django.conf import settings
-from django.db.models import F
+from django.db.models import F, Prefetch
 from django.template.loader import render_to_string
 
 from apps.catalog.models import TypeConsommable, TypeInvestissement
@@ -123,7 +123,7 @@ def _render_document(*, template_name: str, context: dict, filename: str) -> str
 @shared_task
 def generer_bon_affectation_pdf(affectation_id: int) -> str:
     """Génère le bordereau PDF d'un bon d'affectation."""
-    from apps.inventory.models import Affectation
+    from apps.inventory.models import Affectation, LigneAffectation
 
     affectation = (
         Affectation.objects.select_related(
@@ -132,7 +132,12 @@ def generer_bon_affectation_pdf(affectation_id: int) -> str:
             "employe_operateur",
         )
         .prefetch_related(
-            "lignes__investissement__type_investissement",
+            Prefetch(
+                "lignes",
+                queryset=LigneAffectation.objects.select_related(
+                    "investissement__type_investissement"
+                ),
+            ),
         )
         .get(pk=affectation_id)
     )
@@ -147,7 +152,11 @@ def generer_bon_affectation_pdf(affectation_id: int) -> str:
 @shared_task
 def generer_bon_dotation_pdf(dotation_id: int) -> str:
     """Génère le bordereau PDF d'un bon de dotation."""
-    from apps.inventory.models import Dotation
+    from apps.inventory.models import (
+        AttributionConsommable,
+        Dotation,
+        LigneDotation,
+    )
 
     dotation = (
         Dotation.objects.select_related(
@@ -156,8 +165,16 @@ def generer_bon_dotation_pdf(dotation_id: int) -> str:
             "employe_operateur",
         )
         .prefetch_related(
-            "lignes__type_consommable",
-            "attributions__consommable__type_consommable",
+            Prefetch(
+                "lignes",
+                queryset=LigneDotation.objects.select_related("type_consommable"),
+            ),
+            Prefetch(
+                "attributions",
+                queryset=AttributionConsommable.objects.select_related(
+                    "consommable__type_consommable"
+                ),
+            ),
         )
         .get(pk=dotation_id)
     )
@@ -172,14 +189,15 @@ def generer_bon_dotation_pdf(dotation_id: int) -> str:
 @shared_task
 def alerter_stock_critique() -> list[dict]:
     """Recense les fiches catalogue dont le stock atteint le seuil d'alerte."""
+    champs_alerte = ("pk", "designation", "quantite_stock_actuelle", "seuil_alerte")
     investissements = TypeInvestissement.objects.filter(
         seuil_alerte__gt=0,
         quantite_stock_actuelle__lte=F("seuil_alerte"),
-    )
+    ).only(*champs_alerte)
     consommables = TypeConsommable.objects.filter(
         seuil_alerte__gt=0,
         quantite_stock_actuelle__lte=F("seuil_alerte"),
-    )
+    ).only(*champs_alerte)
 
     alertes = [
         {

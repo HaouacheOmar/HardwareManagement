@@ -81,6 +81,10 @@ class Approvisionnement(AuditRecordMixin, models.Model):
                 fields=["type_mouvement", "-date_mouvement"],
                 name="idx_appro_type_date",
             ),
+            models.Index(
+                fields=["-date_mouvement", "-id"],
+                name="idx_appro_date_id",
+            ),
         ]
         constraints = [
             models.CheckConstraint(
@@ -142,6 +146,10 @@ class Affectation(AuditRecordMixin, models.Model):
         ordering = ("-date_affectation",)
         indexes = [
             models.Index(fields=["-date_affectation"], name="idx_aff_date"),
+            models.Index(
+                fields=["dept_destinataire", "-date_affectation", "-id"],
+                name="idx_aff_dept_date",
+            ),
         ]
 
     def __str__(self) -> str:
@@ -219,6 +227,10 @@ class Dotation(AuditRecordMixin, models.Model):
         ordering = ("-date_dotation",)
         indexes = [
             models.Index(fields=["-date_dotation"], name="idx_dot_date"),
+            models.Index(
+                fields=["dept_destinataire", "-date_dotation", "-id"],
+                name="idx_dot_dept_date",
+            ),
         ]
 
     def __str__(self) -> str:

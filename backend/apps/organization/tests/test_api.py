@@ -389,3 +389,174 @@ class EmployeAPITests(OrganizationAPITestCase):
         self.assertEqual(response.status_code, 429)
         self.assertEqual(response.data["code"], "trop_de_requetes")
         self.assertIn("Retry-After", response)
+
+
+class PrivilegeEscalationAPITests(OrganizationAPITestCase):
+    """Un compte ne peut ni accorder ni gérer des privilèges qu'il n'a pas."""
+
+    NEW_PASSWORD = "An0ther-Strong!Pass"
+
+    def setUp(self):
+        super().setUp()
+        role = services.creer_role(
+            libelle="Gestion comptes", permissions=["gerer_employes", "gerer_roles"]
+        )
+        self.role = role
+        self.rh_it = services.creer_employe(
+            email="comptes@example.com",
+            password=STRONG_PASSWORD,
+            nom="Comptes",
+            prenom="It",
+            departement=self.it,
+            role=role.code,
+        )
+        self.superuser = Employe.objects.create_superuser(
+            email="root@example.com",
+            password=STRONG_PASSWORD,
+            nom="Root",
+            prenom="Root",
+            departement=self.it,
+        )
+        self.client.force_authenticate(self.rh_it)
+
+    def _url(self, employe, suffix=""):
+        return f"/api/v1/organization/employes/{employe.pk}/{suffix}"
+
+    def _assert_refuse(self, response, code="privileges_insuffisants"):
+        self.assertEqual(response.status_code, 403, response.data)
+        self.assertEqual(response.data["code"], code)
+
+    def _reset(self, employe):
+        return self.client.post(
+            self._url(employe, "reset-password/"),
+            {
+                "nouveau_mot_de_passe": self.NEW_PASSWORD,
+                "confirmation": self.NEW_PASSWORD,
+            },
+            format="json",
+        )
+
+    def test_cannot_grant_higher_role(self):
+        self._assert_refuse(
+            self.client.patch(self._url(self.rh_it), {"role": "ADMIN_IT"}, format="json")
+        )
+        self._assert_refuse(
+            self.client.post(
+                "/api/v1/organization/employes/",
+                {
+                    "email": "new@example.com",
+                    "password": STRONG_PASSWORD,
+                    "nom": "N",
+                    "prenom": "N",
+                    "role": "ADMIN_IT",
+                    "departement": self.it.pk,
+                },
+                format="json",
+            )
+        )
+        self.rh_it.refresh_from_db()
+        self.assertEqual(self.rh_it.role, self.role.code)
+
+    def test_cannot_manage_stronger_accounts(self):
+        self._assert_refuse(self._reset(self.admin))
+        self._assert_refuse(
+            self.client.patch(
+                self._url(self.admin), {"password": self.NEW_PASSWORD}, format="json"
+            )
+        )
+        self.admin.refresh_from_db()
+        self.assertTrue(self.admin.check_password(STRONG_PASSWORD))
+
+        Employe.objects.filter(pk=self.admin.pk).update(est_actif=False)
+        self._assert_refuse(self._reset(self.admin))
+        self._assert_refuse(
+            self.client.post(
+                self._url(self.admin, "toggle-active/"), {"est_actif": True}, format="json"
+            )
+        )
+
+    def test_superuser_is_protected_even_from_admin_it(self):
+        self.client.force_authenticate(self.admin)
+        self._assert_refuse(self._reset(self.superuser), "compte_superutilisateur_protege")
+
+    def test_cannot_add_unowned_permissions_to_a_role(self):
+        self._assert_refuse(
+            self.client.patch(
+                f"/api/v1/organization/roles/{self.role.pk}/",
+                {"permissions": ["gerer_employes", "gerer_roles", "gerer_stock"]},
+                format="json",
+            )
+        )
+        self._assert_refuse(
+            self.client.post(
+                "/api/v1/organization/roles/",
+                {"libelle": "Stock", "permissions": ["gerer_stock"]},
+                format="json",
+            )
+        )
+
+    def test_can_still_manage_ordinary_accounts(self):
+        self.assertEqual(self._reset(self.employe).status_code, 200)
+        response = self.client.patch(
+            self._url(self.employe), {"nom": "Renomme"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200)
+
+    def test_last_admin_cannot_be_demoted(self):
+        # create_superuser donne aussi le rôle ADMIN_IT : il compterait comme second admin.
+        Employe.objects.filter(pk=self.superuser.pk).update(est_actif=False)
+        self.client.force_authenticate(self.admin)
+        response = self.client.patch(
+            self._url(self.admin), {"role": "EMPLOYE"}, format="json"
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data["code"], "dernier_admin_it")
+
+        services.creer_employe(
+            email="admin2@example.com",
+            password=STRONG_PASSWORD,
+            nom="Admin",
+            prenom="Deux",
+            departement=self.it,
+            role=Role.ADMIN_IT,
+        )
+        response = self.client.patch(
+            self._url(self.admin), {"role": "EMPLOYE"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200)
+
+
+class PasswordChangeRevocationTests(OrganizationAPITestCase):
+    def test_refresh_token_is_rejected_after_password_reset(self):
+        self.login()
+        services.reinitialiser_mot_de_passe(
+            self.admin, nouveau_mot_de_passe="An0ther-Strong!Pass"
+        )
+
+        response = self.client.post("/api/v1/auth/refresh/")
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.data["code"], "password_changed")
+
+    def test_own_change_keeps_current_session_and_revokes_others(self):
+        other = APIClient()
+        other.post(
+            "/api/v1/auth/login/",
+            {"email": "admin@example.com", "password": STRONG_PASSWORD},
+            format="json",
+        )
+        self.login()
+        response = self.client.post(
+            "/api/v1/auth/change-password/",
+            {
+                "ancien_mot_de_passe": STRONG_PASSWORD,
+                "nouveau_mot_de_passe": "An0ther-Strong!Pass",
+                "confirmation": "An0ther-Strong!Pass",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/auth/me/").status_code, 200)
+        self.assertEqual(self.client.post("/api/v1/auth/refresh/").status_code, 200)
+        self.assertEqual(other.post("/api/v1/auth/refresh/").status_code, 401)

@@ -26,11 +26,11 @@ from apps.catalog.serializers import (
 )
 from apps.core.date_filters import parse_date_range
 from apps.core.pagination import PaginatedResponseMixin
-from apps.organization.models import Role
+from apps.organization.rbac import user_has_permission
 
 
 class IsCatalogWriteAllowed(BasePermission):
-    """Autorise les opérations d'écriture aux administrateurs IT et gestionnaires de stock."""
+    """Écritures catalogue réservées aux comptes IT ayant `gerer_catalogue`."""
 
     def has_permission(self, request, view) -> bool:
         user = request.user
@@ -38,11 +38,9 @@ class IsCatalogWriteAllowed(BasePermission):
             return False
         if request.method in ("GET", "HEAD", "OPTIONS"):
             return True
-        return bool(
-            getattr(user, "is_superuser", False)
-            or getattr(user, "role", None)
-            in (Role.ADMIN_IT, Role.GESTIONNAIRE_STOCK)
-        )
+        return user_has_permission(user, "gerer_catalogue", require_it=True)
+
+
 
 
 def _parse_bool_param(value: str | None) -> bool | None:
@@ -175,7 +173,10 @@ class TypeInvestissementDetailAPIView(APIView):
 
     def _update(self, request, pk: int, *, partial: bool):
         type_inv = _get_or_404(
-            selectors.get_type_investissement_by_id(type_investissement_id=pk),
+            selectors.get_type_investissement_by_id(
+                type_investissement_id=pk,
+                include_compatibilites=False,
+            ),
             "Type d'investissement introuvable.",
         )
         serializer = TypeInvestissementSerializer(
@@ -207,7 +208,10 @@ class TypeInvestissementCompatibiliteAPIView(APIView):
     )
     def get(self, request, pk: int):
         _get_or_404(
-            selectors.get_type_investissement_by_id(type_investissement_id=pk),
+            selectors.get_type_investissement_by_id(
+                type_investissement_id=pk,
+                include_compatibilites=False,
+            ),
             "Type d'investissement introuvable.",
         )
         compatibilites = selectors.list_compatibilites_for_type_investissement(
@@ -224,7 +228,10 @@ class TypeInvestissementCompatibiliteAPIView(APIView):
     )
     def put(self, request, pk: int):
         type_inv = _get_or_404(
-            selectors.get_type_investissement_by_id(type_investissement_id=pk),
+            selectors.get_type_investissement_by_id(
+                type_investissement_id=pk,
+                include_compatibilites=False,
+            ),
             "Type d'investissement introuvable.",
         )
         serializer = TypeInvestissementCompatibiliteWriteSerializer(data=request.data)
@@ -294,10 +301,7 @@ class InvestissementListCreateAPIView(PaginatedResponseMixin, APIView):
             services.create_investissement,
             **serializer.validated_data,
         )
-        refreshed = selectors.get_investissement_by_id(
-            investissement_id=investissement.pk
-        )
-        output = InvestissementDetailSerializer(refreshed or investissement)
+        output = InvestissementDetailSerializer(investissement)
         return Response(output.data, status=status.HTTP_201_CREATED)
 
 
@@ -338,7 +342,8 @@ class InvestissementNextCodeAPIView(APIView):
             )
         type_inv = _get_or_404(
             selectors.get_type_investissement_by_id(
-                type_investissement_id=type_id
+                type_investissement_id=type_id,
+                include_compatibilites=False,
             ),
             "Modèle introuvable.",
         )
@@ -614,8 +619,7 @@ class ConsommableListCreateAPIView(PaginatedResponseMixin, APIView):
             services.create_consommable,
             **serializer.validated_data,
         )
-        refreshed = selectors.get_consommable_by_id(consommable_id=consommable.pk)
-        output = ConsommableDetailSerializer(refreshed or consommable)
+        output = ConsommableDetailSerializer(consommable)
         return Response(output.data, status=status.HTTP_201_CREATED)
 
 
@@ -673,8 +677,7 @@ class ConsommableDetailAPIView(APIView):
             consommable=consommable,
             **validated,
         )
-        refreshed = selectors.get_consommable_by_id(consommable_id=updated.pk)
-        output = ConsommableDetailSerializer(refreshed or updated)
+        output = ConsommableDetailSerializer(updated)
         return Response(output.data, status=status.HTTP_200_OK)
 
 
@@ -702,6 +705,5 @@ class ConsommableChangeStatutAPIView(APIView):
             consommable=consommable,
             new_statut=serializer.validated_data["statut"],
         )
-        refreshed = selectors.get_consommable_by_id(consommable_id=updated.pk)
-        output = ConsommableDetailSerializer(refreshed or updated)
+        output = ConsommableDetailSerializer(updated)
         return Response(output.data, status=status.HTTP_200_OK)

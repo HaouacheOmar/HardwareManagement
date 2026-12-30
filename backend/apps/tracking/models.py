@@ -12,6 +12,8 @@ from django.db.models import Q
 from django.utils import timezone
 
 from apps.catalog.models import Consommable, Investissement, TypeConsommable
+from apps.core.fields import JSONTextField
+from apps.core.models import TimeStampedModel
 from apps.inventory.models import AuditRecordMixin
 from apps.organization.models import Departement, Employe
 
@@ -47,6 +49,23 @@ class InstallationConsommable(AuditRecordMixin, models.Model):
             models.Index(
                 fields=["consommable", "investissement"],
                 name="idx_inst_cons_inv",
+            ),
+            models.Index(
+                fields=["-date_installation", "-id"],
+                name="idx_inst_date_id",
+            ),
+            models.Index(
+                fields=["investissement", "-date_installation", "-id"],
+                name="idx_inst_inv_date_id",
+            ),
+            models.Index(
+                fields=[
+                    "consommable",
+                    "date_retrait",
+                    "-date_installation",
+                    "-id",
+                ],
+                name="idx_inst_cons_retrait_date",
             ),
         ]
         constraints = [
@@ -106,6 +125,12 @@ class LectureSNMP(AuditRecordMixin, models.Model):
         verbose_name="statut",
     )
     message = models.TextField("message", blank=True)
+    code_erreur = models.CharField(
+        "code d'erreur", max_length=50, blank=True, default=""
+    )
+    numero_serie_attendu = models.CharField(
+        "numéro de série attendu", max_length=100, blank=True, default=""
+    )
     source = models.CharField(
         max_length=10,
         choices=Source.choices,
@@ -126,6 +151,10 @@ class LectureSNMP(AuditRecordMixin, models.Model):
             models.Index(
                 fields=["statut", "-date_lecture"],
                 name="idx_lecture_statut_date",
+            ),
+            models.Index(
+                fields=["investissement", "statut", "-date_lecture", "-id"],
+                name="idx_lecture_inv_statut_date",
             ),
         ]
 
@@ -177,6 +206,10 @@ class ReleveCompteur(AuditRecordMixin, models.Model):
             models.Index(
                 fields=["investissement", "-date_fin_periode"],
                 name="idx_releve_inv_date",
+            ),
+            models.Index(
+                fields=["-date_fin_periode", "-id"],
+                name="idx_releve_date_id",
             ),
         ]
         constraints = [
@@ -267,6 +300,14 @@ class RetourConsommable(AuditRecordMixin, models.Model):
                 fields=["verdict_diagnostic", "-date_retour"],
                 name="idx_retour_verdict_date",
             ),
+            models.Index(
+                fields=["-date_retour", "-id"],
+                name="idx_retour_date_id",
+            ),
+            models.Index(
+                fields=["departement_retour", "-date_retour", "-id"],
+                name="idx_retour_dept_date_id",
+            ),
         ]
         constraints = [
             models.CheckConstraint(
@@ -289,3 +330,68 @@ class RetourConsommable(AuditRecordMixin, models.Model):
             f"RET-{self.pk} | {self.type_consommable.designation} "
             f"({self.departement_retour})"
         )
+
+
+class NotificationAlerte(TimeStampedModel):
+    """Notification persistée pour les anomalies de supervision (SNMP).
+
+    Une seule ligne est conservée par équipement et type d'anomalie : une
+    nouvelle incohérence réactive la notification existante (déduplication).
+    """
+
+    class TypeNotification(models.TextChoices):
+        INCOHERENCE_SERIE_SNMP = (
+            "INCOHERENCE_SERIE_SNMP",
+            "Incohérence de numéro de série SNMP",
+        )
+
+    class Niveau(models.TextChoices):
+        AVERTISSEMENT = "AVERTISSEMENT", "Avertissement"
+
+    investissement = models.ForeignKey(
+        Investissement,
+        on_delete=models.PROTECT,
+        related_name="notifications_alerte",
+        verbose_name="équipement concerné",
+    )
+    type_notification = models.CharField(
+        "type de notification",
+        max_length=50,
+        choices=TypeNotification.choices,
+        default=TypeNotification.INCOHERENCE_SERIE_SNMP,
+    )
+    niveau = models.CharField(
+        "niveau",
+        max_length=20,
+        choices=Niveau.choices,
+        default=Niveau.AVERTISSEMENT,
+    )
+    titre = models.CharField("titre", max_length=200)
+    message = models.TextField("message")
+    donnees = JSONTextField("données structurées", default=dict, blank=True)
+    est_lue = models.BooleanField("lue", default=False, db_index=True)
+    est_resolue = models.BooleanField("résolue", default=False, db_index=True)
+    date_resolution = models.DateTimeField(
+        "date de résolution", null=True, blank=True
+    )
+
+    class Meta:
+        db_table = "trk_notification_alerte"
+        verbose_name = "notification d'alerte"
+        verbose_name_plural = "notifications d'alerte"
+        ordering = ("-updated_at", "-id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=["investissement", "type_notification"],
+                name="uq_notification_alerte_inv_type",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["est_resolue", "est_lue", "-updated_at"],
+                name="idx_notif_resolue_lue_date",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.type_notification} | {self.investissement.code_inventaire}"

@@ -114,6 +114,16 @@ def get_affectation_by_id(
     return get_affectations_for_user(user=user).filter(pk=affectation_id).first()
 
 
+def affectation_exists_for_user(
+    *, affectation_id: int, user: Employe
+) -> bool:
+    return (
+        Affectation.objects.filter(pk=affectation_id)
+        .filter(_visible_departments_filter(user))
+        .exists()
+    )
+
+
 
 
 def _lignes_dotation_queryset() -> QuerySet[LigneDotation]:
@@ -161,6 +171,14 @@ def get_dotations_for_user(
 
 def get_dotation_by_id(*, dotation_id: int, user: Employe) -> Dotation | None:
     return get_dotations_for_user(user=user).filter(pk=dotation_id).first()
+
+
+def dotation_exists_for_user(*, dotation_id: int, user: Employe) -> bool:
+    return (
+        Dotation.objects.filter(pk=dotation_id)
+        .filter(_visible_departments_filter(user))
+        .exists()
+    )
 
 
 

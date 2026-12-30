@@ -67,19 +67,27 @@ def list_types_investissement(
 
 
 def get_type_investissement_by_id(
-    *, type_investissement_id: int
+    *,
+    type_investissement_id: int,
+    include_compatibilites: bool = True,
 ) -> TypeInvestissement | None:
-    """Retourne un type d'investissement avec ses consommables compatibles préchargés."""
-    return (
-        TypeInvestissement.objects.prefetch_related(
+    """Retourne un type d'investissement, avec ses compatibilités si demandé."""
+    qs = TypeInvestissement.objects.filter(pk=type_investissement_id)
+    if include_compatibilites:
+        qs = qs.prefetch_related(
             Prefetch(
                 "consommables_compatibles",
-                queryset=TypeConsommable.objects.order_by("designation"),
+                queryset=TypeConsommable.objects.only(
+                    "id",
+                    "designation",
+                    "categorie",
+                    "reference",
+                    "unite_mesure",
+                    "est_tracable_unitairement",
+                ).order_by("designation"),
             )
         )
-        .filter(pk=type_investissement_id)
-        .first()
-    )
+    return qs.first()
 
 
 def list_compatibilites_for_type_investissement(

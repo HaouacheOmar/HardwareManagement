@@ -13,13 +13,17 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from apps.core.authentication import blacklist_refresh_token, issue_tokens_for_user
+from apps.core.authentication import (
+    blacklist_refresh_token,
+    issue_tokens_for_user,
+    token_matches_password,
+)
 from apps.core.cookies import clear_auth_cookies, set_auth_cookies
 from apps.core.pagination import PaginatedResponseMixin
 
 from . import selectors, services
-from .models import Departement, Employe
-from .permissions import IsAdminIT
+from .models import Departement, Employe, RoleMetier
+from .permissions import CanManageEmployes, CanManageOrganisation, CanManageRoles
 from .serializers import (
     ChangePasswordSerializer,
     DepartementSerializer,
@@ -28,6 +32,8 @@ from .serializers import (
     LoginSerializer,
     MessageSerializer,
     ResetPasswordSerializer,
+    RoleMetierSerializer,
+    RolePermissionCatalogueSerializer,
     ToggleActiveSerializer,
 )
 
@@ -103,6 +109,15 @@ class RefreshTokenAPIView(APIView):
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 
+        if not token_matches_password(refresh, employe):
+            return Response(
+                {
+                    "detail": "Le mot de passe a changé, reconnectez-vous.",
+                    "code": "password_changed",
+                },
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
         blacklist_refresh_token(raw_refresh)
         access_token, new_refresh = issue_tokens_for_user(employe)
 
@@ -168,12 +183,20 @@ class ChangePasswordAPIView(APIView):
         serializer = ChangePasswordSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        services.changer_mot_de_passe(
+        employe = services.changer_mot_de_passe(
             request.user,
             ancien_mot_de_passe=serializer.validated_data["ancien_mot_de_passe"],
             nouveau_mot_de_passe=serializer.validated_data["nouveau_mot_de_passe"],
         )
-        return Response({"detail": "Mot de passe modifié."}, status=status.HTTP_200_OK)
+        # Les anciens jetons sont révoqués : seule la session courante est renouvelée.
+        access_token, refresh_token = issue_tokens_for_user(employe)
+        response = Response({"detail": "Mot de passe modifié."}, status=status.HTTP_200_OK)
+        set_auth_cookies(
+            response,
+            access_token=access_token,
+            refresh_token=refresh_token,
+        )
+        return response
 
 
 
@@ -181,7 +204,7 @@ class ChangePasswordAPIView(APIView):
 class DepartementListCreateAPIView(PaginatedResponseMixin, APIView):
     def get_permissions(self):
         if self.request.method == "POST":
-            return [IsAuthenticated(), IsAdminIT()]
+            return [IsAuthenticated(), CanManageOrganisation()]
         return [IsAuthenticated()]
 
     @extend_schema(
@@ -212,7 +235,7 @@ class DepartementListCreateAPIView(PaginatedResponseMixin, APIView):
 class DepartementDetailAPIView(APIView):
     def get_permissions(self):
         if self.request.method in ("PUT", "PATCH"):
-            return [IsAuthenticated(), IsAdminIT()]
+            return [IsAuthenticated(), CanManageOrganisation()]
         return [IsAuthenticated()]
 
     def get_object(self, pk: int) -> Departement:
@@ -262,7 +285,7 @@ class DepartementDetailAPIView(APIView):
 
 
 class EmployeListCreateAPIView(PaginatedResponseMixin, APIView):
-    permission_classes = [IsAuthenticated, IsAdminIT]
+    permission_classes = [IsAuthenticated, CanManageEmployes]
 
     @extend_schema(
         summary="Lister les comptes employés",
@@ -288,7 +311,9 @@ class EmployeListCreateAPIView(PaginatedResponseMixin, APIView):
 
         data = dict(serializer.validated_data)
         password = data.pop("password")
-        employe = services.creer_employe(password=password, **data)
+        employe = services.creer_employe(
+            password=password, acteur=request.user, **data
+        )
         return Response(
             EmployeProfileSerializer(employe).data,
             status=status.HTTP_201_CREATED,
@@ -296,7 +321,7 @@ class EmployeListCreateAPIView(PaginatedResponseMixin, APIView):
 
 
 class EmployeDetailAPIView(APIView):
-    permission_classes = [IsAuthenticated, IsAdminIT]
+    permission_classes = [IsAuthenticated, CanManageEmployes]
 
     def get_object(self, pk: int) -> Employe:
         return get_object_or_404(
@@ -339,18 +364,19 @@ class EmployeDetailAPIView(APIView):
         password = data.pop("password", None)
 
         if data:
-            employe = services.modifier_employe(employe, **data)
+            employe = services.modifier_employe(employe, acteur=request.user, **data)
         if password:
             employe = services.reinitialiser_mot_de_passe(
                 employe,
                 nouveau_mot_de_passe=password,
+                acteur=request.user,
             )
 
         return Response(EmployeProfileSerializer(employe).data)
 
 
 class EmployeToggleActiveAPIView(APIView):
-    permission_classes = [IsAuthenticated, IsAdminIT]
+    permission_classes = [IsAuthenticated, CanManageEmployes]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "toggle_active"
 
@@ -366,7 +392,7 @@ class EmployeToggleActiveAPIView(APIView):
         serializer.is_valid(raise_exception=True)
 
         if serializer.validated_data["est_actif"]:
-            employe = services.activer_employe(employe)
+            employe = services.activer_employe(employe, acteur=request.user)
         else:
             employe = services.desactiver_employe(employe, acteur=request.user)
 
@@ -374,7 +400,7 @@ class EmployeToggleActiveAPIView(APIView):
 
 
 class EmployeResetPasswordAPIView(APIView):
-    permission_classes = [IsAuthenticated, IsAdminIT]
+    permission_classes = [IsAuthenticated, CanManageEmployes]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "reset_password"
 
@@ -392,5 +418,126 @@ class EmployeResetPasswordAPIView(APIView):
         services.reinitialiser_mot_de_passe(
             employe,
             nouveau_mot_de_passe=serializer.validated_data["nouveau_mot_de_passe"],
+            acteur=request.user,
         )
         return Response({"detail": "Mot de passe réinitialisé."})
+
+
+class RoleMetierListCreateAPIView(PaginatedResponseMixin, APIView):
+    """Liste des rôles fonctionnels et création d'un rôle personnalisé."""
+
+    def get_permissions(self):
+        if self.request.method == "POST":
+            return [IsAuthenticated(), CanManageRoles()]
+        return [IsAuthenticated()]
+
+    @extend_schema(
+        summary="Lister les rôles et leurs privilèges",
+        responses={200: RoleMetierSerializer(many=True)},
+        tags=["Organisation - Rôles"],
+    )
+    def get(self, request):
+        queryset = RoleMetier.objects.all().order_by("est_systeme", "libelle")
+        return self.paginated_response(queryset, RoleMetierSerializer)
+
+    @extend_schema(
+        summary="Créer un rôle personnalisé avec ses privilèges",
+        request=RoleMetierSerializer,
+        responses={201: RoleMetierSerializer},
+        tags=["Organisation - Rôles"],
+    )
+    def post(self, request):
+        serializer = RoleMetierSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        role = services.creer_role(
+            libelle=data.get("libelle", ""),
+            description=data.get("description", ""),
+            permissions=data.get("permissions", []),
+            code=data.get("code") or None,
+            acteur=request.user,
+        )
+        return Response(
+            RoleMetierSerializer(role).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class RoleMetierDetailAPIView(APIView):
+    """Consultation, modification et suppression d'un rôle fonctionnel."""
+
+    def get_permissions(self):
+        if self.request.method in ("PUT", "PATCH", "DELETE"):
+            return [IsAuthenticated(), CanManageRoles()]
+        return [IsAuthenticated()]
+
+    def get_object(self, pk: int) -> RoleMetier:
+        return get_object_or_404(RoleMetier, pk=pk)
+
+    @extend_schema(
+        summary="Consulter un rôle",
+        responses={200: RoleMetierSerializer},
+        tags=["Organisation - Rôles"],
+    )
+    def get(self, request, pk):
+        return Response(RoleMetierSerializer(self.get_object(pk)).data)
+
+    @extend_schema(
+        summary="Modifier un rôle personnalisé",
+        request=RoleMetierSerializer,
+        responses={200: RoleMetierSerializer},
+        tags=["Organisation - Rôles"],
+    )
+    def put(self, request, pk):
+        return self._update(request, pk, partial=False)
+
+    @extend_schema(
+        summary="Modifier partiellement un rôle personnalisé",
+        request=RoleMetierSerializer,
+        responses={200: RoleMetierSerializer},
+        tags=["Organisation - Rôles"],
+    )
+    def patch(self, request, pk):
+        return self._update(request, pk, partial=True)
+
+    def _update(self, request, pk, *, partial: bool):
+        role = self.get_object(pk)
+        serializer = RoleMetierSerializer(role, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        role = services.modifier_role(
+            role,
+            libelle=data.get("libelle"),
+            description=data.get("description"),
+            permissions=data.get("permissions"),
+            acteur=request.user,
+        )
+        return Response(RoleMetierSerializer(role).data)
+
+    @extend_schema(
+        summary="Supprimer un rôle personnalisé non attribué",
+        responses={204: None},
+        tags=["Organisation - Rôles"],
+    )
+    def delete(self, request, pk):
+        services.supprimer_role(self.get_object(pk))
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class PermissionCatalogueAPIView(APIView):
+    """Catalogue des privilèges assignables et définition des rôles système."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary="Lister les privilèges assignables",
+        responses={200: RolePermissionCatalogueSerializer(many=True)},
+        tags=["Organisation - Rôles"],
+    )
+    def get(self, request):
+        return Response(
+            {
+                "permissions": services.catalogue_permissions(),
+                "roles_systeme": services.definitions_roles_systeme(),
+            }
+        )

@@ -11,7 +11,10 @@ from .views import (
     EmployeToggleActiveAPIView,
     LoginAPIView,
     LogoutAPIView,
+    PermissionCatalogueAPIView,
     RefreshTokenAPIView,
+    RoleMetierDetailAPIView,
+    RoleMetierListCreateAPIView,
 )
 
 app_name = "organization"
@@ -33,4 +36,9 @@ urlpatterns = [
     path("organization/employes/<int:pk>/", EmployeDetailAPIView.as_view(), name="employe-detail"),
     path("organization/employes/<int:pk>/toggle-active/", EmployeToggleActiveAPIView.as_view(), name="employe-toggle-active"),
     path("organization/employes/<int:pk>/reset-password/", EmployeResetPasswordAPIView.as_view(), name="employe-reset-password"),
+
+    # Dynamic roles and permissions
+    path("organization/roles/", RoleMetierListCreateAPIView.as_view(), name="role-list-create"),
+    path("organization/roles/<int:pk>/", RoleMetierDetailAPIView.as_view(), name="role-detail"),
+    path("organization/permissions/", PermissionCatalogueAPIView.as_view(), name="permission-catalogue"),
 ]

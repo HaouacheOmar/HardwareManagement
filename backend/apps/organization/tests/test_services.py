@@ -96,7 +96,7 @@ class EmployeServiceTests(TestCase):
 
     def test_it_roles_require_it_department(self):
         with self.assertRaises(BusinessLogicError) as ctx:
-            self._create_employe(role=Role.GESTIONNAIRE_STOCK, departement=self.rh)
+            self._create_employe(role=Role.OPERATEUR_IT, departement=self.rh)
 
         self.assertEqual(ctx.exception.code, "role_it_hors_service_it")
 
@@ -128,7 +128,7 @@ class EmployeServiceTests(TestCase):
         )
         gestionnaire = self._create_employe(
             email="stock@example.com",
-            role=Role.GESTIONNAIRE_STOCK,
+            role=Role.OPERATEUR_IT,
             departement=self.it,
         )
 

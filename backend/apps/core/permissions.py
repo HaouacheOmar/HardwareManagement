@@ -1,6 +1,6 @@
 """Permissions DRF génériques, indépendantes des rôles métier.
 
-Les permissions liées aux rôles (ADMIN_IT, GESTIONNAIRE_STOCK) appartiennent
+Les permissions liées aux rôles (ADMIN_IT, OPERATEUR_IT) appartiennent
 à `apps.organization.permissions` : `core` ne connaît pas le modèle Employe.
 """
 

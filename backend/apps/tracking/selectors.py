@@ -6,11 +6,11 @@ voit que les installations/relevés de ses équipements et ses propres retours.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, time, timedelta
 
 from django.db.models import Prefetch, QuerySet
+from django.utils import timezone
 
-from apps.core.date_filters import filter_by_date_range
 from apps.organization.models import Employe
 
 from .models import InstallationConsommable, ReleveCompteur, RetourConsommable
@@ -21,12 +21,41 @@ def _is_it_department(user: Employe) -> bool:
     return bool(departement and departement.est_service_it)
 
 
+def _local_day_start(day: date) -> datetime:
+    """Minuit local (fuseau actif) pour une date donnée."""
+    return timezone.make_aware(datetime.combine(day, time.min))
+
+
+def _filter_datetime_by_local_dates(
+    queryset: QuerySet,
+    field_name: str,
+    date_debut: date | None,
+    date_fin: date | None,
+) -> QuerySet:
+    """Filtre un champ datetime sur une plage de jours locaux inclusive.
+
+    Utilise des bornes ``>= début`` et ``< lendemain`` afin de rester
+    indexable sur SQL Server (pas de conversion ``__date`` sur la colonne).
+    """
+    if date_debut is not None:
+        queryset = queryset.filter(
+            **{f"{field_name}__gte": _local_day_start(date_debut)}
+        )
+    if date_fin is not None:
+        queryset = queryset.filter(
+            **{
+                f"{field_name}__lt": _local_day_start(
+                    date_fin + timedelta(days=1)
+                )
+            }
+        )
+    return queryset
+
 
 def _base_installation_queryset() -> QuerySet[InstallationConsommable]:
     return InstallationConsommable.objects.select_related(
         "consommable__type_consommable",
         "investissement__type_investissement",
-        "investissement__departement_actuel",
     ).order_by("-date_installation", "-id")
 
 
@@ -43,7 +72,9 @@ def get_installations_for_user(
         qs = qs.filter(investissement__departement_actuel_id=user.departement_id)
     if actives_only:
         qs = qs.filter(date_retrait__isnull=True)
-    return filter_by_date_range(qs, "date_installation", date_debut, date_fin)
+    return _filter_datetime_by_local_dates(
+        qs, "date_installation", date_debut, date_fin
+    )
 
 
 def get_installation_by_id(
@@ -76,7 +107,6 @@ def get_historique_installations(
 def _base_releve_queryset() -> QuerySet[ReleveCompteur]:
     return ReleveCompteur.objects.select_related(
         "investissement__type_investissement",
-        "investissement__departement_actuel",
     ).order_by("-date_fin_periode", "-id")
 
 
@@ -148,7 +178,9 @@ def get_retours_for_user(
     qs = _base_retour_queryset()
     if not _is_it_department(user):
         qs = qs.filter(departement_retour_id=user.departement_id)
-    return filter_by_date_range(qs, "date_retour", date_debut, date_fin)
+    return _filter_datetime_by_local_dates(
+        qs, "date_retour", date_debut, date_fin
+    )
 
 
 def get_retour_by_id(

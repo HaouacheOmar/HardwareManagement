@@ -17,6 +17,10 @@ class InstallationConsommableAdmin(admin.ModelAdmin):
         "compteur_inv_fin",
     )
     list_filter = ("date_installation", "date_retrait")
+    list_select_related = (
+        "consommable__type_consommable",
+        "investissement__type_investissement",
+    )
     search_fields = (
         "consommable__code_barre_lot",
         "investissement__code_inventaire",
@@ -36,6 +40,7 @@ class ReleveCompteurAdmin(admin.ModelAdmin):
         "compteur_fin",
     )
     list_filter = ("date_fin_periode",)
+    list_select_related = ("investissement__type_investissement",)
     search_fields = (
         "investissement__code_inventaire",
         "investissement__numero_serie",
@@ -55,6 +60,12 @@ class RetourConsommableAdmin(admin.ModelAdmin):
         "employe_it",
     )
     list_filter = ("verdict_diagnostic", "departement_retour", "date_retour")
+    list_select_related = (
+        "type_consommable",
+        "consommable__type_consommable",
+        "departement_retour",
+        "employe_it",
+    )
     search_fields = (
         "type_consommable__designation",
         "consommable__code_barre_lot",

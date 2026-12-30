@@ -15,8 +15,8 @@ from rest_framework.views import APIView
 from apps.core.date_filters import parse_date_range
 from apps.core.pagination import PaginatedResponseMixin
 from apps.organization.permissions import (
+    CanManageStock,
     IsITDepartment,
-    IsStockOperatorIT,
 )
 
 from . import selectors, services
@@ -93,7 +93,7 @@ class ApprovisionnementListCreateAPIView(PaginatedResponseMixin, APIView):
 
     def get_permissions(self):
         if self.request.method == "POST":
-            return [IsAuthenticated(), IsStockOperatorIT()]
+            return [IsAuthenticated(), CanManageStock()]
         return [IsAuthenticated(), IsITDepartment()]
 
     @extend_schema(
@@ -154,7 +154,7 @@ class AffectationListCreateAPIView(PaginatedResponseMixin, APIView):
 
     def get_permissions(self):
         if self.request.method == "POST":
-            return [IsAuthenticated(), IsStockOperatorIT()]
+            return [IsAuthenticated(), CanManageStock()]
         return [IsAuthenticated()]
 
     @extend_schema(
@@ -190,6 +190,13 @@ class AffectationListCreateAPIView(PaginatedResponseMixin, APIView):
             operateur_it=request.user,
             **serializer.validated_data,
         )
+        affectation = _get_or_404(
+            selectors.get_affectation_by_id(
+                affectation_id=affectation.pk,
+                user=request.user,
+            ),
+            "Affectation introuvable.",
+        )
         output = AffectationDetailSerializer(affectation)
         return Response(output.data, status=status.HTTP_201_CREATED)
 
@@ -223,10 +230,11 @@ class AffectationBonPDFAPIView(APIView):
         tags=["Mouvements - Affectations"],
     )
     def get(self, request, pk: int):
-        _get_or_404(
-            selectors.get_affectation_by_id(affectation_id=pk, user=request.user),
-            "Affectation introuvable.",
-        )
+        if not selectors.affectation_exists_for_user(
+            affectation_id=pk,
+            user=request.user,
+        ):
+            raise Http404("Affectation introuvable.")
         path = generer_bon_affectation_pdf(pk)
         return _bon_file_response(
             path,
@@ -239,7 +247,7 @@ class DotationListCreateAPIView(PaginatedResponseMixin, APIView):
 
     def get_permissions(self):
         if self.request.method == "POST":
-            return [IsAuthenticated(), IsStockOperatorIT()]
+            return [IsAuthenticated(), CanManageStock()]
         return [IsAuthenticated()]
 
     @extend_schema(
@@ -275,6 +283,13 @@ class DotationListCreateAPIView(PaginatedResponseMixin, APIView):
             operateur_it=request.user,
             **serializer.validated_data,
         )
+        dotation = _get_or_404(
+            selectors.get_dotation_by_id(
+                dotation_id=dotation.pk,
+                user=request.user,
+            ),
+            "Dotation introuvable.",
+        )
         output = DotationDetailSerializer(dotation)
         return Response(output.data, status=status.HTTP_201_CREATED)
 
@@ -308,10 +323,11 @@ class DotationBonPDFAPIView(APIView):
         tags=["Mouvements - Dotations"],
     )
     def get(self, request, pk: int):
-        _get_or_404(
-            selectors.get_dotation_by_id(dotation_id=pk, user=request.user),
-            "Dotation introuvable.",
-        )
+        if not selectors.dotation_exists_for_user(
+            dotation_id=pk,
+            user=request.user,
+        ):
+            raise Http404("Dotation introuvable.")
         path = generer_bon_dotation_pdf(pk)
         return _bon_file_response(
             path,

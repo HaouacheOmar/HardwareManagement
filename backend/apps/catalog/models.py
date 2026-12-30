@@ -251,6 +251,10 @@ class Investissement(TimeStampedModel):
                 fields=["type_investissement", "statut"],
                 name="idx_inv_type_statut",
             ),
+            models.Index(
+                fields=["departement_actuel", "-created_at", "code_inventaire"],
+                name="idx_inv_dept_created",
+            ),
         ]
         constraints = [
             models.UniqueConstraint(
@@ -314,6 +318,14 @@ class Consommable(TimeStampedModel):
             models.Index(
                 fields=["type_consommable", "statut"],
                 name="idx_cons_type_statut",
+            ),
+            models.Index(
+                fields=["-created_at", "id"],
+                name="idx_cons_created",
+            ),
+            models.Index(
+                fields=["statut", "-created_at", "id"],
+                name="idx_cons_statut_created",
             ),
         ]
         constraints = [

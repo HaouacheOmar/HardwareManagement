@@ -9,18 +9,29 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.catalog.models import Investissement
 from apps.catalog.serializers import InvestissementDetailSerializer
 from apps.core.date_filters import parse_date_range
 from apps.core.pagination import PaginatedResponseMixin
-from apps.organization.permissions import IsActiveEmploye, IsStockOperatorIT
+from apps.organization.permissions import (
+    CanManageStockOrSuivi,
+    CanManageSuivi,
+    IsActiveEmploye,
+    IsSnmpMismatchHandler,
+)
+from apps.organization.serializers import MessageSerializer
+from apps.tracking.models import NotificationAlerte
 
 from . import selectors, services
 from .serializers import (
+    ChangerAdresseIpSnmpSerializer,
+    CorrigerFicheSnmpSerializer,
     InstallationConsommableCreateSerializer,
     InstallationConsommableDetailSerializer,
     InstallerEquipementSerializer,
     LectureSNMPDetailSerializer,
     LireCompteurSNMPSerializer,
+    NotificationAlerteSerializer,
     ReleveCompteurCreateSerializer,
     ReleveCompteurDetailSerializer,
     ResultatTestSNMPSerializer,
@@ -53,13 +64,19 @@ def _get_or_404(instance, message: str):
     return instance
 
 
-class InstallationConsommableListCreateAPIView(PaginatedResponseMixin, APIView):
-    """Historique des installations et pose d'un consommable."""
+class _ReadOrActiveEmployePermissionsMixin:
+    """Lecture pour tout employé authentifié, écriture pour un compte actif."""
 
     def get_permissions(self):
         if self.request.method == "POST":
             return [IsAuthenticated(), IsActiveEmploye()]
         return [IsAuthenticated()]
+
+
+class InstallationConsommableListCreateAPIView(
+    PaginatedResponseMixin, _ReadOrActiveEmployePermissionsMixin, APIView
+):
+    """Historique des installations et pose d'un consommable."""
 
     @extend_schema(
         summary="Lister les installations de consommables",
@@ -119,7 +136,7 @@ class InstallationConsommableDetailAPIView(APIView):
 class RetirerConsommableAPIView(APIView):
     """Clôture une installation et retire le consommable de l'équipement."""
 
-    permission_classes = [IsAuthenticated, IsStockOperatorIT]
+    permission_classes = [IsAuthenticated, CanManageStockOrSuivi]
 
     @extend_schema(
         summary="Retirer un consommable installé",
@@ -210,13 +227,10 @@ class TesterConnexionSNMPAPIView(APIView):
         )
 
 
-class ReleveCompteurListCreateAPIView(PaginatedResponseMixin, APIView):
+class ReleveCompteurListCreateAPIView(
+    PaginatedResponseMixin, _ReadOrActiveEmployePermissionsMixin, APIView
+):
     """Historique des relevés de compteurs et saisie d'un relevé."""
-
-    def get_permissions(self):
-        if self.request.method == "POST":
-            return [IsAuthenticated(), IsActiveEmploye()]
-        return [IsAuthenticated()]
 
     @extend_schema(
         summary="Lister les relevés de compteurs",
@@ -285,8 +299,6 @@ class LectureSNMPListAPIView(APIView):
         tags=["Suivi - Relevés"],
     )
     def get(self, request):
-        from apps.catalog import selectors as catalog_selectors
-
         raw_id = request.query_params.get("investissement_id")
         try:
             investissement_id = int(raw_id) if raw_id else None
@@ -298,15 +310,13 @@ class LectureSNMPListAPIView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        investissement = _get_or_404(
-            catalog_selectors.get_investissement_by_id(
-                investissement_id=investissement_id
-            ),
-            "Équipement introuvable.",
-        )
-        lecture = services.derniere_lecture_snmp(
-            operateur=request.user, investissement=investissement
-        )
+        try:
+            lecture = services.derniere_lecture_snmp_pour_investissement_id(
+                operateur=request.user,
+                investissement_id=investissement_id,
+            )
+        except Investissement.DoesNotExist:
+            raise Http404("Équipement introuvable.") from None
         return Response(
             {
                 "lecture": (
@@ -339,13 +349,10 @@ class LireCompteurSNMPAPIView(APIView):
         return Response(LectureSNMPDetailSerializer(lecture).data)
 
 
-class RetourConsommableListCreateAPIView(PaginatedResponseMixin, APIView):
+class RetourConsommableListCreateAPIView(
+    PaginatedResponseMixin, _ReadOrActiveEmployePermissionsMixin, APIView
+):
     """Dossiers de retour de consommables et déclaration d'un retour."""
-
-    def get_permissions(self):
-        if self.request.method == "POST":
-            return [IsAuthenticated(), IsActiveEmploye()]
-        return [IsAuthenticated()]
 
     @extend_schema(
         summary="Lister les retours de consommables",
@@ -401,7 +408,7 @@ class RetourConsommableDetailAPIView(APIView):
 class DiagnostiquerRetourAPIView(APIView):
     """Clôt l'audit technique d'un retour et enregistre le verdict IT."""
 
-    permission_classes = [IsAuthenticated, IsStockOperatorIT]
+    permission_classes = [IsAuthenticated, CanManageSuivi]
 
     @extend_schema(
         summary="Diagnostiquer un retour de consommable",
@@ -424,3 +431,129 @@ class DiagnostiquerRetourAPIView(APIView):
         )
         output = RetourConsommableDetailSerializer(retour)
         return Response(output.data, status=status.HTTP_200_OK)
+
+
+# ---------------------------------------------------------------------------
+# Alertes SNMP (cloche) et corrections de fiche / adresse IP
+# ---------------------------------------------------------------------------
+
+
+class NotificationAlerteListAPIView(PaginatedResponseMixin, APIView):
+    """Liste des alertes persistées, réservée à ADMIN_IT et Opérateur IT."""
+
+    permission_classes = [IsAuthenticated, IsSnmpMismatchHandler]
+
+    @extend_schema(
+        summary="Lister les notifications d'alerte SNMP",
+        responses={200: NotificationAlerteSerializer(many=True)},
+        tags=["Suivi - Notifications"],
+    )
+    def get(self, request):
+        inclure_resolues = request.query_params.get("inclure_resolues") in (
+            "1",
+            "true",
+            "oui",
+        )
+        queryset = NotificationAlerte.objects.select_related(
+            "investissement", "investissement__type_investissement"
+        )
+        if not inclure_resolues:
+            queryset = queryset.filter(est_resolue=False)
+        queryset = queryset.order_by("-updated_at", "-id")
+        return self.paginated_response(queryset, NotificationAlerteSerializer)
+
+
+class NotificationAlerteMarquerLueAPIView(APIView):
+    """Marque une alerte SNMP comme lue."""
+
+    permission_classes = [IsAuthenticated, IsSnmpMismatchHandler]
+
+    @extend_schema(
+        summary="Marquer une notification SNMP comme lue",
+        request=None,
+        responses={200: NotificationAlerteSerializer},
+        tags=["Suivi - Notifications"],
+    )
+    def post(self, request, pk: int):
+        notification = _get_or_404(
+            NotificationAlerte.objects.select_related(
+                "investissement", "investissement__type_investissement"
+            )
+            .filter(pk=pk)
+            .first(),
+            "Notification introuvable.",
+        )
+        if not notification.est_lue:
+            notification.est_lue = True
+            notification.save(update_fields=["est_lue", "updated_at"])
+        return Response(NotificationAlerteSerializer(notification).data)
+
+
+class NotificationAlerteToutLireAPIView(APIView):
+    """Marque toutes les alertes non lues comme lues."""
+
+    permission_classes = [IsAuthenticated, IsSnmpMismatchHandler]
+
+    @extend_schema(
+        summary="Marquer toutes les notifications SNMP comme lues",
+        request=None,
+        responses={200: MessageSerializer},
+        tags=["Suivi - Notifications"],
+    )
+    def post(self, request):
+        NotificationAlerte.objects.filter(est_resolue=False, est_lue=False).update(
+            est_lue=True
+        )
+        return Response({"detail": "Notifications marquées comme lues."})
+
+
+class CorrigerFicheSnmpAPIView(APIView):
+    """Applique la série lue à la fiche de l'équipement (action cloche)."""
+
+    permission_classes = [IsAuthenticated, IsSnmpMismatchHandler]
+
+    @extend_schema(
+        summary="Corriger la fiche avec le numéro de série lu",
+        request=CorrigerFicheSnmpSerializer,
+        responses={200: InvestissementDetailSerializer},
+        tags=["Suivi - Notifications"],
+    )
+    def post(self, request, pk: int):
+        investissement = _get_or_404(
+            Investissement.objects.filter(pk=pk).first(),
+            "Équipement introuvable.",
+        )
+        serializer = CorrigerFicheSnmpSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        updated = services.corriger_fiche_snmp(
+            operateur=request.user,
+            investissement=investissement,
+            numero_serie=serializer.validated_data.get("numero_serie"),
+        )
+        return Response(InvestissementDetailSerializer(updated).data)
+
+
+class ChangerAdresseIpSnmpAPIView(APIView):
+    """Change l'adresse IP SNMP de l'équipement (action cloche)."""
+
+    permission_classes = [IsAuthenticated, IsSnmpMismatchHandler]
+
+    @extend_schema(
+        summary="Changer l'adresse IP SNMP",
+        request=ChangerAdresseIpSnmpSerializer,
+        responses={200: InvestissementDetailSerializer},
+        tags=["Suivi - Notifications"],
+    )
+    def post(self, request, pk: int):
+        investissement = _get_or_404(
+            Investissement.objects.filter(pk=pk).first(),
+            "Équipement introuvable.",
+        )
+        serializer = ChangerAdresseIpSnmpSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        updated = services.changer_adresse_ip_snmp(
+            operateur=request.user,
+            investissement=investissement,
+            adresse_ip=serializer.validated_data["adresse_ip"],
+        )
+        return Response(InvestissementDetailSerializer(updated).data)

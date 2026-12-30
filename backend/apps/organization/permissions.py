@@ -5,6 +5,7 @@ from __future__ import annotations
 from rest_framework.permissions import BasePermission
 
 from .models import Role
+from .rbac import user_can_handle_snmp_mismatch, user_has_permission
 
 
 def _is_active(user) -> bool:
@@ -21,6 +22,20 @@ class IsActiveEmploye(BasePermission):
 
     def has_permission(self, request, view) -> bool:
         return _is_active(request.user)
+
+
+class HasRolePermission(BasePermission):
+    """Vérifie qu'un compte actif du service IT possède un privilège donné."""
+
+    permission_code = ""
+    message = "Action non autorisée."
+
+    def has_permission(self, request, view) -> bool:
+        return user_has_permission(
+            request.user,
+            self.permission_code,
+            require_it=True,
+        )
 
 
 class IsAdminIT(BasePermission):
@@ -40,32 +55,72 @@ class IsITDepartment(BasePermission):
         return _is_active(request.user) and _is_it_department(request.user)
 
 
+class CanManageRoles(HasRolePermission):
+    permission_code = "gerer_roles"
+    message = "Action réservée aux comptes autorisés à gérer les rôles."
+
+
+class CanManageOrganisation(HasRolePermission):
+    permission_code = "gerer_organisation"
+    message = "Action réservée aux comptes autorisés à gérer les départements."
+
+
+class CanManageEmployes(HasRolePermission):
+    permission_code = "gerer_employes"
+    message = "Action réservée aux comptes autorisés à gérer les employés."
+
+
+class CanManageCatalogue(HasRolePermission):
+    permission_code = "gerer_catalogue"
+    message = "Action réservée aux comptes autorisés à gérer le catalogue."
+
+
+class CanManageStock(HasRolePermission):
+    permission_code = "gerer_stock"
+    message = "Action réservée aux comptes autorisés à gérer le stock."
+
+
+class CanManageSuivi(HasRolePermission):
+    permission_code = "gerer_suivi"
+    message = "Action réservée aux comptes autorisés à gérer le suivi."
+
+
+class CanCorrectSnmp(HasRolePermission):
+    permission_code = "corriger_equipement_snmp"
+    message = (
+        "Action réservée aux comptes IT autorisés à corriger les fiches "
+        "et adresses IP SNMP."
+    )
+
+
 class IsGestionnaireStockIT(BasePermission):
-    message = "Action réservée au gestionnaire de stock du service informatique."
+    """Alias historique : opérateur IT du service informatique."""
+
+    message = "Action réservée à l'opérateur IT du service informatique."
 
     def has_permission(self, request, view) -> bool:
         user = request.user
         return (
             _is_active(user)
-            and user.role == Role.GESTIONNAIRE_STOCK
+            and user.role == Role.OPERATEUR_IT
             and _is_it_department(user)
         )
 
 
-class IsStockOperatorIT(BasePermission):
-    """Opérations de stock : administrateur IT ou gestionnaire de stock IT."""
+class CanManageStockOrSuivi(BasePermission):
+    """Actions relevant à la fois du stock et du suivi (retrait d'un consommable)."""
 
-    message = (
-        "Action réservée à l'administrateur ou au gestionnaire de stock du "
-        "service informatique."
-    )
+    message = "Action réservée aux comptes autorisés à gérer le stock ou le suivi."
 
     def has_permission(self, request, view) -> bool:
-        user = request.user
-        return (
-            _is_active(user)
-            and user.role in (Role.ADMIN_IT, Role.GESTIONNAIRE_STOCK)
-            and _is_it_department(user)
+        return user_has_permission(
+            request.user,
+            "gerer_stock",
+            require_it=True,
+        ) or user_has_permission(
+            request.user,
+            "gerer_suivi",
+            require_it=True,
         )
 
 
@@ -89,3 +144,16 @@ class IsSameDepartmentOrIT(BasePermission):
             or getattr(obj, "departement_retour", None)
         )
         return target is not None and target.pk == user.departement_id
+
+
+
+class IsSnmpMismatchHandler(BasePermission):
+    """Alertes SNMP : uniquement ADMIN_IT et Opérateur IT du service informatique."""
+
+    message = (
+        "Les alertes d'incohérence SNMP sont réservées à l'administrateur IT "
+        "et à l'opérateur IT."
+    )
+
+    def has_permission(self, request, view) -> bool:
+        return user_can_handle_snmp_mismatch(request.user)

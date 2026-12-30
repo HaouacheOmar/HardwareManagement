@@ -479,3 +479,71 @@ class ConsommableServiceTests(TestCase):
                 consommable=cons,
                 new_statut=Consommable.Statut.RETOURNE,
             )
+
+
+class StockCoherenceTests(TestCase):
+    """RG-02 : le stock global suit les unités physiques."""
+
+    def _type_inv(self, reference):
+        return create_type_investissement(
+            designation=reference,
+            categorie=TypeInvestissement.Categorie.PC,
+            marque="HP",
+            reference=reference,
+        )
+
+    def _assert_stocks(self, *attendus):
+        for type_inv, stock in attendus:
+            type_inv.refresh_from_db()
+            self.assertEqual(type_inv.quantite_stock_actuelle, stock)
+
+    def test_type_change_moves_stock_only_when_in_stock(self):
+        ancien, nouveau = self._type_inv("HP-A"), self._type_inv("HP-B")
+        rh = Departement.objects.create(nom_departement="RH", code_departement="RH")
+        en_stock = create_investissement(
+            type_investissement=ancien, date_acquisition=date(2026, 1, 1)
+        )
+        affecte = create_investissement(
+            type_investissement=ancien,
+            date_acquisition=date(2026, 1, 1),
+            departement_actuel=rh,
+        )
+        self._assert_stocks((ancien, 1), (nouveau, 0))
+
+        update_investissement(investissement=affecte, type_investissement=nouveau)
+        self._assert_stocks((ancien, 1), (nouveau, 0))
+
+        update_investissement(investissement=en_stock, type_investissement=nouveau)
+        self._assert_stocks((ancien, 0), (nouveau, 1))
+
+        update_investissement(investissement=en_stock, type_investissement=nouveau)
+        self._assert_stocks((ancien, 0), (nouveau, 1))
+
+    def test_traceability_is_frozen_once_stock_or_units_exist(self):
+        def creer(reference, tracable):
+            return create_type_consommable(
+                designation=reference,
+                categorie=TypeConsommable.Categorie.TONER,
+                reference=reference,
+                unite_mesure=TypeConsommable.UniteMesure.UNITE,
+                est_tracable_unitairement=tracable,
+            )
+
+        tracable, vrac = creer("T1", True), creer("V1", False)
+        create_consommable(type_consommable=tracable)
+        adjust_type_consommable_stock(type_consommable_id=vrac.pk, delta=5)
+
+        for type_cons in (tracable, vrac):
+            with self.assertRaises(ValidationError):
+                update_type_consommable(
+                    type_consommable=type_cons,
+                    est_tracable_unitairement=not type_cons.est_tracable_unitairement,
+                )
+        # Renvoyer la même valeur (PUT complet) reste permis, comme un type vide.
+        update_type_consommable(
+            type_consommable=tracable, est_tracable_unitairement=True, designation="T1b"
+        )
+        vide = update_type_consommable(
+            type_consommable=creer("T2", True), est_tracable_unitairement=False
+        )
+        self.assertFalse(vide.est_tracable_unitairement)
